@@ -160,3 +160,9 @@
 /* Экспорт аналитики */
 .analytics-export-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 @media(max-width:760px){.analytics-export-actions{width:100%}.analytics-export-actions .button{flex:1 1 auto}}
+
+/* Категории и приоритеты задач */
+.task-tags{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}.task-tag{display:inline-flex;align-items:center;border-radius:20px;padding:3px 8px;font-size:10px;font-weight:650;line-height:1.45}.category-tag{background:#edf3f7;color:#526b80}.priority-low{background:#edf1f5;color:#637386}.priority-normal{background:#eaf3f9;color:#246b9c}.priority-high{background:#fff4df;color:#9a6515}.priority-critical{background:#fff0ef;color:#a43d3d}
+.toolbar{grid-template-columns:minmax(190px,1fr) repeat(4,minmax(135px,190px))}.analytics-filters{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+@media(max-width:1050px){.toolbar{grid-template-columns:repeat(2,minmax(0,1fr))}.toolbar .search-box{grid-column:1/-1}}
+@media(max-width:560px){.toolbar{grid-template-columns:1fr}.toolbar .search-box{grid-column:auto}}
