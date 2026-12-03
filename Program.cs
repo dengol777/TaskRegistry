@@ -11,6 +11,7 @@ var dataDir = Path.Combine(AppContext.BaseDirectory, "App_Data");
 Directory.CreateDirectory(dataDir);
 var dbPath = Path.Combine(dataDir, "tasks.json");
 var notificationsPath = Path.Combine(dataDir, "notifications.json");
+var templatesPath = Path.Combine(dataDir, "templates.json");
 var jsonOptions = new JsonSerializerOptions { WriteIndented = true };
 var taskCategories = new[] { "Организация охраны труда", "Обучение и инструктажи", "Медицинские осмотры", "Средства индивидуальной защиты", "Специальная оценка условий труда", "Производственный контроль и проверки", "Расследование происшествий", "Документация и отчётность", "Прочее" };
 var taskPriorities = new[] { "Низкий", "Обычный", "Высокий", "Критический" };
@@ -28,6 +29,9 @@ var tasks = File.Exists(dbPath)
 var notifications = File.Exists(notificationsPath)
     ? JsonSerializer.Deserialize<List<UserNotification>>(File.ReadAllText(notificationsPath)) ?? new()
     : new List<UserNotification>();
+var templates = File.Exists(templatesPath)
+    ? JsonSerializer.Deserialize<List<TaskTemplate>>(File.ReadAllText(templatesPath)) ?? new()
+    : new List<TaskTemplate>();
 
 // Миграция данных старой версии: общий срок переносится каждому исполнителю,
 // а старый запрос продления привязывается только к автору запроса.
@@ -75,6 +79,7 @@ foreach (var task in tasks)
 }
 void Save() => File.WriteAllText(dbPath, JsonSerializer.Serialize(tasks, jsonOptions));
 void SaveNotifications() => File.WriteAllText(notificationsPath, JsonSerializer.Serialize(notifications, jsonOptions));
+void SaveTemplates() => File.WriteAllText(templatesPath, JsonSerializer.Serialize(templates, jsonOptions));
 
 // В тестовом режиме неизвестный логин не должен автоматически получать права руководителя.
 UserInfo User(string? login) => users.FirstOrDefault(x => x.Login == login) ?? users[1];
@@ -113,6 +118,64 @@ void Mail(TaskItem task, string subject, string body, IEnumerable<string>? recip
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.MapGet("/api/users", () => users);
+app.MapGet("/api/templates", (string? user) =>
+{
+    if (User(user).Role != "manager") return Results.Forbid();
+    return Results.Ok(templates.OrderBy(x => x.Name).ToList());
+});
+app.MapPost("/api/templates", (SaveTaskTemplate request, string? user) =>
+{
+    if (User(user).Role != "manager") return Results.Forbid();
+    if (string.IsNullOrWhiteSpace(request.Name) || string.IsNullOrWhiteSpace(request.Title))
+        return Results.BadRequest("Укажите название шаблона и название задачи.");
+    if (request.DueDays < 1 || request.DueDays > 3650)
+        return Results.BadRequest("Типовой срок должен быть от 1 до 3650 дней.");
+    if (!taskCategories.Contains(request.Category) || !taskPriorities.Contains(request.Priority))
+        return Results.BadRequest("Выберите допустимые категорию и приоритет.");
+    var assignees = (request.Assignees ?? new List<string>()).Distinct()
+        .Where(login => users.Any(u => u.Login == login && u.Role == "specialist")).ToList();
+    var template = new TaskTemplate
+    {
+        Id = Guid.NewGuid(), Name = request.Name.Trim(), Title = request.Title.Trim(),
+        Description = request.Description ?? "", Category = request.Category!, Priority = request.Priority!,
+        DueDays = request.DueDays, Assignees = assignees, Created = DateTime.Now, Updated = DateTime.Now
+    };
+    templates.Add(template);
+    SaveTemplates();
+    return Results.Ok(template);
+});
+app.MapPut("/api/templates/{id:guid}", (Guid id, SaveTaskTemplate request, string? user) =>
+{
+    if (User(user).Role != "manager") return Results.Forbid();
+    var template = templates.FirstOrDefault(x => x.Id == id);
+    if (template == null) return Results.NotFound();
+    if (string.IsNullOrWhiteSpace(request.Name) || string.IsNullOrWhiteSpace(request.Title))
+        return Results.BadRequest("Укажите название шаблона и название задачи.");
+    if (request.DueDays < 1 || request.DueDays > 3650)
+        return Results.BadRequest("Типовой срок должен быть от 1 до 3650 дней.");
+    if (!taskCategories.Contains(request.Category) || !taskPriorities.Contains(request.Priority))
+        return Results.BadRequest("Выберите допустимые категорию и приоритет.");
+    template.Name = request.Name.Trim();
+    template.Title = request.Title.Trim();
+    template.Description = request.Description ?? "";
+    template.Category = request.Category!;
+    template.Priority = request.Priority!;
+    template.DueDays = request.DueDays;
+    template.Assignees = (request.Assignees ?? new List<string>()).Distinct()
+        .Where(login => users.Any(u => u.Login == login && u.Role == "specialist")).ToList();
+    template.Updated = DateTime.Now;
+    SaveTemplates();
+    return Results.Ok(template);
+});
+app.MapDelete("/api/templates/{id:guid}", (Guid id, string? user) =>
+{
+    if (User(user).Role != "manager") return Results.Forbid();
+    var template = templates.FirstOrDefault(x => x.Id == id);
+    if (template == null) return Results.NotFound();
+    templates.Remove(template);
+    SaveTemplates();
+    return Results.Ok(new { success = true });
+});
 app.MapGet("/api/notifications", (string? user) =>
 {
     var current = User(user);
@@ -774,6 +837,20 @@ byte[] BuildExcel(AnalyticsReport report)
 
 record UserInfo(string Login, string Name, string Email, string Role);
 record CreateTask(string Title, string? Description, DateTime Due, List<string> Assignees, string? Category = null, string? Priority = null);
+record SaveTaskTemplate(string Name, string Title, string? Description, string? Category, string? Priority, int DueDays, List<string>? Assignees);
+class TaskTemplate
+{
+    public Guid Id { get; set; }
+    public string Name { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string Description { get; set; } = "";
+    public string Category { get; set; } = "Прочее";
+    public string Priority { get; set; } = "Обычный";
+    public int DueDays { get; set; } = 7;
+    public List<string> Assignees { get; set; } = new();
+    public DateTime Created { get; set; }
+    public DateTime Updated { get; set; }
+}
 record ExtendRequest(DateTime Date, string? Reason);
 record DecisionRequest(bool Approve);
 record ReviewRequest(string? Comment);
