@@ -1,6 +1,9 @@
 ﻿const $=id=>document.getElementById(id);
 let current="manager",users=[],allTasks=[],notificationItems=[],managerTab="registry";
 const ruDate=new Intl.DateTimeFormat("ru-RU",{day:"2-digit",month:"long",year:"numeric"});
+const taskCategories=["Организация охраны труда","Обучение и инструктажи","Медицинские осмотры","Средства индивидуальной защиты","Специальная оценка условий труда","Производственный контроль и проверки","Расследование происшествий","Документация и отчётность","Прочее"];
+const taskPriorities=["Низкий","Обычный","Высокий","Критический"];
+const categoryOptions=items=>items.map(x=>`<option value="${safe(x)}">${safe(x)}</option>`).join("");
 function api(url,opts={}){
   const isForm=opts.body instanceof FormData;
   const headers={...(isForm?{}:{"Content-Type":"application/json"}),...(opts.headers||{})};
@@ -52,6 +55,11 @@ async function init(){
     const specialistOptions=users.filter(u=>u.role==="specialist").map(u=>`<option value="${safe(u.login)}">${safe(u.name)}</option>`).join("");
     $("assignee-filter").innerHTML='<option value="all">Все специалисты</option>'+specialistOptions;
     $("analytics-assignee").innerHTML='<option value="all">Все специалисты</option>'+specialistOptions;
+    $("category").innerHTML=categoryOptions(taskCategories);
+    $("priority").innerHTML=categoryOptions(taskPriorities);
+    ["category-filter","analytics-category"].forEach(id=>$(id).innerHTML='<option value="all">Все категории</option>'+categoryOptions(taskCategories));
+    ["priority-filter","analytics-priority"].forEach(id=>$(id).innerHTML='<option value="all">Все приоритеты</option>'+categoryOptions(taskPriorities));
+    $("priority").value="Обычный";
     const now=new Date(),monthStart=new Date(now.getFullYear(),now.getMonth(),1);
     const isoLocal=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
     $("analytics-from").value=isoLocal(monthStart);$("analytics-to").value=isoLocal(now);
@@ -82,8 +90,8 @@ async function init(){
     $("cancel-create").onclick=()=>{ $("form").hidden=true;$("show-create").hidden=false; };
 
     $("today").textContent=ruDate.format(new Date());
-    $("create").onsubmit=async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{await api("/api/tasks",{method:"POST",body:JSON.stringify({title:$("title").value,description:$("desc").value,due:$("due").value,assignees:[...$("assignee-fields").querySelectorAll(".assignee-select")].map(o=>o.value).filter(Boolean)})});e.target.reset();$("assignee-fields").innerHTML='<div class="assignee-row"><select class="assignee-select" required aria-label="Исполнитель"></select></div>';refreshAssigneeFields();$("form").hidden=true;$("show-create").hidden=false;$("filter").value="active";await draw();}catch(error){alert(error.message);}finally{button.disabled=false;}};
-    ["search","filter","assignee-filter"].forEach(id=>$(id).addEventListener(id==="search"?"input":"change",renderTasks));
+    $("create").onsubmit=async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{await api("/api/tasks",{method:"POST",body:JSON.stringify({title:$("title").value,description:$("desc").value,due:$("due").value,category:$("category").value,priority:$("priority").value,assignees:[...$("assignee-fields").querySelectorAll(".assignee-select")].map(o=>o.value).filter(Boolean)})});e.target.reset();$("assignee-fields").innerHTML='<div class="assignee-row"><select class="assignee-select" required aria-label="Исполнитель"></select></div>';refreshAssigneeFields();$("form").hidden=true;$("show-create").hidden=false;$("filter").value="active";await draw();}catch(error){alert(error.message);}finally{button.disabled=false;}};
+    ["search","filter","assignee-filter","category-filter","priority-filter"].forEach(id=>$(id).addEventListener(id==="search"?"input":"change",renderTasks));
     await draw();
   }catch(error){$("tasks").innerHTML=`<div class="empty-state">Не удалось загрузить приложение: ${safe(error.message)}</div>`;}
 }
@@ -136,7 +144,7 @@ function analyticsQuery(){
   const from=$("analytics-from").value,to=$("analytics-to").value;
   if(!from||!to)throw Error("Укажите начало и окончание периода.");
   if(from>to)throw Error("Начало периода не может быть позже его окончания.");
-  const params=new URLSearchParams({from,to,assignee:$("analytics-assignee").value,status:$("analytics-status").value});
+  const params=new URLSearchParams({from,to,assignee:$("analytics-assignee").value,status:$("analytics-status").value,category:$("analytics-category").value,priority:$("analytics-priority").value});
   return params;
 }
 async function loadAnalytics(){
@@ -164,7 +172,7 @@ function renderAnalytics(report){
   $("analytics-assignee-table").innerHTML=people.length?`<table class="analytics-table"><thead><tr><th>Исполнитель</th><th>Поручений</th><th>Принято</th><th>На проверке</th><th>Просрочено</th><th>Возвраты</th><th>Выполнение</th><th>Среднее время</th></tr></thead><tbody>${people.map(x=>`<tr><td>${safe(x.name)}</td><td>${x.assignments}</td><td>${x.accepted}</td><td>${x.onReview}</td><td>${x.overdue}</td><td>${x.returns}</td><td><span class="rate-cell">${x.completionRate}%</span></td><td>${x.averageDays==null?"—":`${x.averageDays} дн.`}</td></tr>`).join("")}</tbody></table>`:'<div class="analytics-empty">Нет поручений по выбранным условиям.</div>';
   const taskRows=report.taskRows||[];
   $("analytics-task-count").textContent=`${taskRows.length} задач`;
-  $("analytics-task-table").innerHTML=taskRows.length?`<table class="analytics-table task-report-table"><thead><tr><th>№</th><th>Задача</th><th>Создана</th><th>Срок*</th><th>Статус</th><th>Исполнители</th><th>Принято</th></tr></thead><tbody>${taskRows.map(x=>`<tr><td>${x.no}</td><td>${safe(x.title)}</td><td>${date(x.created)}</td><td>${date(x.due)}</td><td>${safe(x.status)}</td><td>${safe(x.assignees)}</td><td>${x.acceptedCount}/${x.assignmentCount}</td></tr>`).join("")}</tbody></table>`:'<div class="analytics-empty">Задач по выбранным условиям нет.</div>';
+  $("analytics-task-table").innerHTML=taskRows.length?`<table class="analytics-table task-report-table"><thead><tr><th>№</th><th>Задача</th><th>Категория</th><th>Приоритет</th><th>Создана</th><th>Срок*</th><th>Статус</th><th>Исполнители</th><th>Принято</th></tr></thead><tbody>${taskRows.map(x=>`<tr><td>${x.no}</td><td>${safe(x.title)}</td><td>${safe(x.category)}</td><td>${safe(x.priority)}</td><td>${date(x.created)}</td><td>${date(x.due)}</td><td>${safe(x.status)}</td><td>${safe(x.assignees)}</td><td>${x.acceptedCount}/${x.assignmentCount}</td></tr>`).join("")}</tbody></table>`:'<div class="analytics-empty">Задач по выбранным условиям нет.</div>';
 }
 function renderStatusChart(summary){
   $("analytics-status-chart").classList.remove("charts-visible");
@@ -213,7 +221,7 @@ async function exportPdf(){
     const statusRows=[["Завершено",s.completedTasks],["В работе",s.activeTasks],["На проверке",s.reviewTasks],["Просрочено",s.overdueTasks]];
     const statusHtml=statusRows.map(([label,value])=>`<tr><td>${label}</td><td>${Number(value)||0}</td></tr>`).join("");
     const peopleHtml=people.map(x=>`<tr><td>${esc(x.name)}</td><td>${x.assignments}</td><td>${x.accepted}</td><td>${x.onReview}</td><td>${x.overdue}</td><td>${x.completionRate}%</td></tr>`).join("");
-    const taskHtml=tasks.map(x=>`<tr><td>${x.no}</td><td>${esc(x.title)}</td><td>${esc(date(x.created))}</td><td>${esc(date(x.due))}</td><td>${esc(x.status)}</td><td>${esc(x.assignees)}</td><td>${x.acceptedCount}/${x.assignmentCount}</td></tr>`).join("");
+    const taskHtml=tasks.map(x=>`<tr><td>${x.no}</td><td>${esc(x.title)}</td><td>${esc(x.category)}</td><td>${esc(x.priority)}</td><td>${esc(date(x.created))}</td><td>${esc(date(x.due))}</td><td>${esc(x.status)}</td><td>${esc(x.assignees)}</td><td>${x.acceptedCount}/${x.assignmentCount}</td></tr>`).join("");
     const monthlyHtml=(report.monthly||[]).map(x=>`<tr><td>${esc(x.month)}</td><td>${x.created}</td><td>${x.completed}</td></tr>`).join("");
     const documentHtml=`<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Отчёт TaskRegistry</title><style>
       @page{size:A4 landscape;margin:12mm}*{box-sizing:border-box}body{font:10pt Arial,sans-serif;color:#243247;margin:0}
@@ -231,7 +239,7 @@ async function exportPdf(){
       <h2>Динамика по месяцам</h2><table><thead><tr><th>Месяц</th><th>Создано</th><th>Завершено</th></tr></thead><tbody>${monthlyHtml}</tbody></table></section>
       <section><h2>Состояние поручений по исполнителям</h2><table><thead><tr><th>Исполнитель</th><th>Поручений</th><th>Принято</th><th>На проверке</th><th>Просрочено</th><th>Выполнение</th></tr></thead><tbody>${peopleHtml}</tbody></table>
       <p class="note">Среднее время выполнения: ${s.averageDays==null?"—":`${s.averageDays} дн.`}. Возвраты на доработку: ${s.returns||0}.</p></section></div>
-      <h2>Состав отчёта</h2><table><thead><tr><th>№</th><th>Задача</th><th>Создана</th><th>Срок</th><th>Статус</th><th>Исполнители</th><th>Принято</th></tr></thead><tbody>${taskHtml}</tbody></table>
+      <h2>Состав отчёта</h2><table><thead><tr><th>№</th><th>Задача</th><th>Категория</th><th>Приоритет</th><th>Создана</th><th>Срок</th><th>Статус</th><th>Исполнители</th><th>Принято</th></tr></thead><tbody>${taskHtml}</tbody></table>
       <div class="note">Задачи и поручения учитываются по правилам аналитики TaskRegistry. Статусы отражают состояние на момент формирования отчёта.</div></body></html>`;
     printWindow.document.open();printWindow.document.write(documentHtml);printWindow.document.close();
     printWindow.focus();
@@ -252,7 +260,7 @@ async function exportAnalytics(){
   finally{button.disabled=false;}
 }
 function renderTasks(){
-  const manager=current==="manager",term=$("search").value.trim().toLocaleLowerCase("ru-RU"),filter=$("filter").value,assignee=$("assignee-filter").value;
+  const manager=current==="manager",term=$("search").value.trim().toLocaleLowerCase("ru-RU"),filter=$("filter").value,assignee=$("assignee-filter").value,category=$("category-filter").value,priority=$("priority-filter").value;
   let tasks=allTasks.filter(task=>{
     const done=isTaskDone(task),review=hasPendingReview(task),overdue=!done&&!review&&taskOverdue(task);
     if(filter==="active"&&(done||review))return false;
@@ -266,6 +274,8 @@ function renderTasks(){
     }
     if(filter==="done"&&!done)return false;if(filter==="overdue"&&!overdue)return false;
     if(manager&&assignee!=="all"&&!task.assignees.includes(assignee))return false;
+    if(category!=="all"&&(task.category||"Прочее")!==category)return false;
+    if(priority!=="all"&&(task.priority||"Обычный")!==priority)return false;
     if(term){const hay=[task.title,task.description,...(manager?task.assignees.map(name):[])].join(" ").toLocaleLowerCase("ru-RU");if(!hay.includes(term))return false;}
     return true;
   });
@@ -301,7 +311,8 @@ function renderTask(task){
     html+="</div>";return html;
   }).join("");
   const overdueClass=overdue?"overdue-task":done?"completed-task":"";
-  return `<article data-task-id="${task.id}" class="task ${overdueClass}"><div class="task-top"><div><h3><span class="task-number">№${task.no}</span>${safe(task.title)}</h3></div><span class="task-status ${statusClass}">${status}</span></div>${task.description?`<p class="task-description">${safe(task.description)}</p>`:""}<div class="people-title">${manager?"Исполнители и контроль результатов":"Мой срок и состояние выполнения"}</div><div class="people-grid">${people}</div><div class="task-footer"><button class="button secondary history-toggle" type="button" data-action="history" data-id="${task.id}" aria-expanded="false">История задачи</button><span class="muted">Создана: ${date(task.created)}</span></div><div class="history-panel" id="history-${task.id}" hidden></div></article>`;
+  const tags=`<div class="task-tags"><span class="task-tag category-tag">${safe(task.category||"Прочее")}</span><span class="task-tag priority-${({ "Низкий":"low","Обычный":"normal","Высокий":"high","Критический":"critical" })[task.priority||"Обычный"]}">${safe(task.priority||"Обычный")} приоритет</span></div>`;
+  return `<article data-task-id="${task.id}" class="task ${overdueClass}"><div class="task-top"><div><h3><span class="task-number">№${task.no}</span>${safe(task.title)}</h3>${tags}</div><span class="task-status ${statusClass}">${status}</span></div>${task.description?`<p class="task-description">${safe(task.description)}</p>`:""}<div class="people-title">${manager?"Исполнители и контроль результатов":"Мой срок и состояние выполнения"}</div><div class="people-grid">${people}</div><div class="task-footer"><button class="button secondary history-toggle" type="button" data-action="history" data-id="${task.id}" aria-expanded="false">История задачи</button><span class="muted">Создана: ${date(task.created)}</span></div><div class="history-panel" id="history-${task.id}" hidden></div></article>`;
 }
 $("tasks").addEventListener("click",async e=>{
   const button=e.target.closest("button[data-action]");if(!button)return;
