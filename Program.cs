@@ -12,6 +12,8 @@ Directory.CreateDirectory(dataDir);
 var dbPath = Path.Combine(dataDir, "tasks.json");
 var notificationsPath = Path.Combine(dataDir, "notifications.json");
 var jsonOptions = new JsonSerializerOptions { WriteIndented = true };
+var taskCategories = new[] { "Организация охраны труда", "Обучение и инструктажи", "Медицинские осмотры", "Средства индивидуальной защиты", "Специальная оценка условий труда", "Производственный контроль и проверки", "Расследование происшествий", "Документация и отчётность", "Прочее" };
+var taskPriorities = new[] { "Низкий", "Обычный", "Высокий", "Критический" };
 var users = new[]
 {
     new UserInfo("manager", "Руководитель службы ОТ", "manager@example.local", "manager"),
@@ -31,6 +33,8 @@ var notifications = File.Exists(notificationsPath)
 // а старый запрос продления привязывается только к автору запроса.
 foreach (var task in tasks)
 {
+    task.Category = taskCategories.Contains(task.Category) ? task.Category : "Прочее";
+    task.Priority = taskPriorities.Contains(task.Priority) ? task.Priority : "Обычный";
     task.DueBy ??= new Dictionary<string, DateTime>();
     task.Extensions ??= new List<ExtensionRequest>();
     task.Done ??= new List<string>();
@@ -146,6 +150,7 @@ app.MapGet("/api/tasks", (string? user) =>
     {
         Id = t.Id, No = t.No, Title = t.Title, Description = t.Description,
         Due = t.DueBy.GetValueOrDefault(current.Login, t.Due), Created = t.Created, CreatedBy = t.CreatedBy,
+        Category = t.Category, Priority = t.Priority,
         Assignees = new List<string> { current.Login },
         Done = new List<string>(),
         Acknowledged = t.Acknowledged.Contains(current.Login) ? new List<string> { current.Login } : new List<string>(),
@@ -178,6 +183,8 @@ app.MapPost("/api/tasks", (CreateTask request, string? user) =>
         No = tasks.Count == 0 ? 1 : tasks.Max(x => x.No) + 1,
         Title = request.Title.Trim(),
         Description = request.Description ?? "",
+        Category = taskCategories.Contains(request.Category) ? request.Category! : "Прочее",
+        Priority = taskPriorities.Contains(request.Priority) ? request.Priority! : "Обычный",
         Due = request.Due,
         Created = DateTime.Now,
         CreatedBy = User(user).Login,
@@ -383,35 +390,35 @@ app.MapGet("/api/tasks/{id:guid}/history", (Guid id, string? user) =>
     return Results.Ok(new { legacy = current.Role == "manager" ? task.History : new List<string>(), events });
 });
 
-app.MapGet("/api/analytics", (DateTime? from, DateTime? to, string? assignee, string? status, string? user) =>
+app.MapGet("/api/analytics", (DateTime? from, DateTime? to, string? assignee, string? status, string? category, string? priority, string? user) =>
 {
     if (User(user).Role != "manager") return Results.Forbid();
     if (from.HasValue && to.HasValue && from.Value.Date > to.Value.Date)
         return Results.BadRequest("Начало периода не может быть позже его окончания.");
-    return Results.Ok(BuildAnalytics(from, to, assignee, status));
+    return Results.Ok(BuildAnalytics(from, to, assignee, status, category, priority));
 });
-app.MapGet("/api/analytics/export", (DateTime? from, DateTime? to, string? assignee, string? status, string? user) =>
+app.MapGet("/api/analytics/export", (DateTime? from, DateTime? to, string? assignee, string? status, string? category, string? priority, string? user) =>
 {
     if (User(user).Role != "manager") return Results.Forbid();
     if (from.HasValue && to.HasValue && from.Value.Date > to.Value.Date)
         return Results.BadRequest("Начало периода не может быть позже его окончания.");
-    var report = BuildAnalytics(from, to, assignee, status);
+    var report = BuildAnalytics(from, to, assignee, status, category, priority);
     var bytes = BuildExcel(report);
     return Results.File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", $"TaskRegistry_report_{DateTime.Now:yyyyMMdd_HHmm}.xlsx");
 });
-app.MapGet("/api/analytics/export/powerpoint", (DateTime? from, DateTime? to, string? assignee, string? status, string? user) =>
+app.MapGet("/api/analytics/export/powerpoint", (DateTime? from, DateTime? to, string? assignee, string? status, string? category, string? priority, string? user) =>
 {
     if (User(user).Role != "manager") return Results.Forbid();
     if (from.HasValue && to.HasValue && from.Value.Date > to.Value.Date)
         return Results.BadRequest("Начало периода не может быть позже его окончания.");
-    var report = BuildAnalytics(from, to, assignee, status);
+    var report = BuildAnalytics(from, to, assignee, status, category, priority);
     var bytes = BuildPowerPoint(report);
     return Results.File(bytes, "application/vnd.openxmlformats-officedocument.presentationml.presentation", $"TaskRegistry_report_{DateTime.Now:yyyyMMdd_HHmm}.pptx");
 });
 app.MapGet("/api/mail", () => Results.Text(File.Exists(mailPath) ? File.ReadAllText(mailPath) : "Пока уведомлений нет."));
 app.Run();
 
-AnalyticsReport BuildAnalytics(DateTime? from, DateTime? to, string? assignee, string? status)
+AnalyticsReport BuildAnalytics(DateTime? from, DateTime? to, string? assignee, string? status, string? category = null, string? priority = null)
 {
     var today = DateTime.Today;
     var periodFrom = from?.Date ?? new DateTime(today.Year, today.Month, 1);
@@ -419,6 +426,10 @@ AnalyticsReport BuildAnalytics(DateTime? from, DateTime? to, string? assignee, s
     var selected = tasks.Where(t => t.Created.Date >= periodFrom && t.Created.Date <= periodTo).ToList();
     if (!string.IsNullOrWhiteSpace(assignee) && assignee != "all")
         selected = selected.Where(t => t.Assignees.Contains(assignee)).ToList();
+    if (!string.IsNullOrWhiteSpace(category) && category != "all")
+        selected = selected.Where(t => t.Category == category).ToList();
+    if (!string.IsNullOrWhiteSpace(priority) && priority != "all")
+        selected = selected.Where(t => t.Priority == priority).ToList();
 
     string AssignmentState(TaskItem task, string login)
     {
@@ -512,6 +523,8 @@ AnalyticsReport BuildAnalytics(DateTime? from, DateTime? to, string? assignee, s
     {
         No = t.No,
         Title = t.Title,
+        Category = t.Category,
+        Priority = t.Priority,
         Created = t.Created,
         Due = !string.IsNullOrWhiteSpace(assignee) && assignee != "all" && t.Assignees.Contains(assignee)
             ? t.DueBy.GetValueOrDefault(assignee, t.Due)
@@ -726,8 +739,8 @@ byte[] BuildExcel(AnalyticsReport report)
     assigneeRows.AddRange(report.Assignees.Select(x => new object?[] { x.Name, x.Assignments, x.Accepted, x.OnReview, x.Overdue, x.Returns, x.CompletionRate, x.AverageDays }));
     var monthlyRows = new List<object?[]> { new object?[] { "Месяц", "Создано задач", "Завершено задач" } };
     monthlyRows.AddRange(report.Monthly.Select(x => new object?[] { x.Month, x.Created, x.Completed }));
-    var taskRows = new List<object?[]> { new object?[] { "№", "Задача", "Создана", "Индивидуальный/максимальный срок", "Статус", "Исполнители", "Поручений", "Принято" } };
-    taskRows.AddRange(report.TaskRows.Select(x => new object?[] { x.No, x.Title, x.Created.ToString("dd.MM.yyyy"), x.Due.ToString("dd.MM.yyyy"), x.Status, x.Assignees, x.AssignmentCount, x.AcceptedCount }));
+    var taskRows = new List<object?[]> { new object?[] { "№", "Задача", "Категория", "Приоритет", "Создана", "Индивидуальный/максимальный срок", "Статус", "Исполнители", "Поручений", "Принято" } };
+    taskRows.AddRange(report.TaskRows.Select(x => new object?[] { x.No, x.Title, x.Category, x.Priority, x.Created.ToString("dd.MM.yyyy"), x.Due.ToString("dd.MM.yyyy"), x.Status, x.Assignees, x.AssignmentCount, x.AcceptedCount }));
 
     using var memory = new MemoryStream();
     using (var archive = new ZipArchive(memory, ZipArchiveMode.Create, true))
@@ -760,7 +773,7 @@ byte[] BuildExcel(AnalyticsReport report)
 }
 
 record UserInfo(string Login, string Name, string Email, string Role);
-record CreateTask(string Title, string? Description, DateTime Due, List<string> Assignees);
+record CreateTask(string Title, string? Description, DateTime Due, List<string> Assignees, string? Category = null, string? Priority = null);
 record ExtendRequest(DateTime Date, string? Reason);
 record DecisionRequest(bool Approve);
 record ReviewRequest(string? Comment);
@@ -781,6 +794,8 @@ class TaskItem
     public int No { get; set; }
     public string Title { get; set; } = "";
     public string Description { get; set; } = "";
+    public string Category { get; set; } = "Прочее";
+    public string Priority { get; set; } = "Обычный";
     // Due оставлено для совместимости со старыми JSON-файлами.
     public DateTime Due { get; set; }
     public DateTime Created { get; set; }
@@ -890,6 +905,8 @@ class TaskAnalyticsRow
 {
     public int No { get; set; }
     public string Title { get; set; } = "";
+    public string Category { get; set; } = "Прочее";
+    public string Priority { get; set; } = "Обычный";
     public DateTime Created { get; set; }
     public DateTime Due { get; set; }
     public string Status { get; set; } = "";
