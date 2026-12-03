@@ -1,5 +1,5 @@
 ﻿const $=id=>document.getElementById(id);
-let current="manager",users=[],allTasks=[],notificationItems=[],templates=[],managerTab="registry",editingTemplateId=null;
+let current="manager",users=[],allTasks=[],notificationItems=[],templates=[],managerTab="registry",editingTemplateId=null,calendarViewDate=new Date();
 const ruDate=new Intl.DateTimeFormat("ru-RU",{day:"2-digit",month:"long",year:"numeric"});
 const taskCategories=["Организация охраны труда","Обучение и инструктажи","Медицинские осмотры","Средства индивидуальной защиты","Специальная оценка условий труда","Производственный контроль и проверки","Расследование происшествий","Документация и отчётность","Прочее"];
 const taskPriorities=["Низкий","Обычный","Высокий","Критический"];
@@ -126,10 +126,13 @@ async function init(){
     const specialistOptions=users.filter(u=>u.role==="specialist").map(u=>`<option value="${safe(u.login)}">${safe(u.name)}</option>`).join("");
     $("assignee-filter").innerHTML='<option value="all">Все специалисты</option>'+specialistOptions;
     $("analytics-assignee").innerHTML='<option value="all">Все специалисты</option>'+specialistOptions;
+    $("calendar-assignee").innerHTML='<option value="all">Все специалисты</option>'+specialistOptions;
     $("category").innerHTML=categoryOptions(taskCategories);
     $("priority").innerHTML=categoryOptions(taskPriorities);
     ["category-filter","analytics-category"].forEach(id=>$(id).innerHTML='<option value="all">Все категории</option>'+categoryOptions(taskCategories));
+    $("calendar-category").innerHTML='<option value="all">Все категории</option>'+categoryOptions(taskCategories);
     ["priority-filter","analytics-priority"].forEach(id=>$(id).innerHTML='<option value="all">Все приоритеты</option>'+categoryOptions(taskPriorities));
+    $("calendar-priority").innerHTML='<option value="all">Все приоритеты</option>'+categoryOptions(taskPriorities);
     $("priority").value="Обычный";
     $("template-category").innerHTML=categoryOptions(taskCategories);
     $("template-priority").innerHTML=categoryOptions(taskPriorities);
@@ -143,6 +146,12 @@ async function init(){
     $("tab-registry").onclick=()=>setManagerTab("registry");
     $("tab-analytics").onclick=()=>setManagerTab("analytics");
     $("tab-templates").onclick=()=>setManagerTab("templates");
+    $("tab-calendar").onclick=()=>setManagerTab("calendar");
+    $("calendar-prev").onclick=()=>{calendarViewDate=new Date(calendarViewDate.getFullYear(),calendarViewDate.getMonth()-1,1);renderCalendar();};
+    $("calendar-next").onclick=()=>{calendarViewDate=new Date(calendarViewDate.getFullYear(),calendarViewDate.getMonth()+1,1);renderCalendar();};
+    $("calendar-today").onclick=()=>{calendarViewDate=new Date();renderCalendar();};
+    ["calendar-assignee","calendar-category","calendar-priority"].forEach(id=>$(id).addEventListener("change",renderCalendar));
+    $("calendar-grid").addEventListener("click",e=>{const item=e.target.closest("button[data-calendar-task]");if(!item)return;const id=item.dataset.calendarTask;managerTab="registry";$("search").value="";$("filter").value="all";$("assignee-filter").value="all";$("category-filter").value="all";$("priority-filter").value="all";applyManagerTab();renderTasks();const target=document.querySelector(`[data-task-id="${id}"]`);target?.scrollIntoView({behavior:"smooth",block:"center"});if(target){target.classList.add("notification-target");setTimeout(()=>target.classList.remove("notification-target"),1800);}});
     $("template-new").onclick=()=>openTemplateEditor();
     $("template-cancel").onclick=()=>{$("template-form").hidden=true;editingTemplateId=null;};
     $("save-as-template").onclick=()=>{openTemplateEditor(null,true);setManagerTab("templates");};
@@ -224,6 +233,7 @@ async function draw(){
     applyManagerTab();
     updateStats(allTasks);renderTasks();
     if(manager&&managerTab==="analytics")await loadAnalytics();
+    if(manager&&managerTab==="calendar")renderCalendar();
     if(manager&&managerTab==="templates")await loadTemplates();
     await refreshNotifications();
     if(manager)$("mail").textContent=await(await fetch("/api/mail")).text();
@@ -233,14 +243,44 @@ function applyManagerTab(){
   const manager=current==="manager";
   const analytics=manager&&managerTab==="analytics";
   const templatesTab=manager&&managerTab==="templates";
-  $("registry-panel").hidden=analytics||templatesTab;$("analytics-panel").hidden=!analytics;$("templates-panel").hidden=!templatesTab;
-  $("tab-registry").classList.toggle("active",!analytics&&!templatesTab);$("tab-analytics").classList.toggle("active",analytics);$("tab-templates").classList.toggle("active",templatesTab);
-  $("tab-registry").setAttribute("aria-selected",String(!analytics&&!templatesTab));$("tab-analytics").setAttribute("aria-selected",String(analytics));$("tab-templates").setAttribute("aria-selected",String(templatesTab));
+  const calendarTab=manager&&managerTab==="calendar";
+  $("registry-panel").hidden=analytics||templatesTab||calendarTab;$("analytics-panel").hidden=!analytics;$("templates-panel").hidden=!templatesTab;$("calendar-panel").hidden=!calendarTab;
+  $("tab-registry").classList.toggle("active",!analytics&&!templatesTab&&!calendarTab);$("tab-analytics").classList.toggle("active",analytics);$("tab-templates").classList.toggle("active",templatesTab);$("tab-calendar").classList.toggle("active",calendarTab);
+  $("tab-registry").setAttribute("aria-selected",String(!analytics&&!templatesTab&&!calendarTab));$("tab-analytics").setAttribute("aria-selected",String(analytics));$("tab-templates").setAttribute("aria-selected",String(templatesTab));$("tab-calendar").setAttribute("aria-selected",String(calendarTab));
 }
 function setManagerTab(tab){
   if(current!=="manager")return;
-  managerTab=["analytics","templates"].includes(tab)?tab:"registry";applyManagerTab();
-  if(managerTab==="analytics")loadAnalytics();if(managerTab==="templates")loadTemplates();
+  managerTab=["analytics","templates","calendar"].includes(tab)?tab:"registry";applyManagerTab();
+  if(managerTab==="analytics")loadAnalytics();if(managerTab==="templates")loadTemplates();if(managerTab==="calendar")renderCalendar();
+}
+function calendarEntries(){
+  const assignee=$("calendar-assignee").value,category=$("calendar-category").value,priority=$("calendar-priority").value;
+  return allTasks.flatMap(task=>(task.assignees||[]).filter(login=>assignee==="all"||login===assignee).map(login=>{
+    const due=(task.dueBy||{})[login]||task.due;
+    const status=ownAccepted(task,login)?"done":ownSubmitted(task,login)?"review":isOverdue(task,login)?"overdue":"active";
+    return {task,login,dueKey:String(due||"").slice(0,10),status};
+  })).filter(item=>/^\d{4}-\d{2}-\d{2}$/.test(item.dueKey)&&(category==="all"||(item.task.category||"Прочее")===category)&&(priority==="all"||(item.task.priority||"Обычный")===priority));
+}
+function renderCalendar(){
+  const year=calendarViewDate.getFullYear(),month=calendarViewDate.getMonth();
+  const monthStart=new Date(year,month,1),offset=(monthStart.getDay()+6)%7;
+  const gridStart=new Date(year,month,1-offset);
+  const entries=calendarEntries(),monthKey=String(year)+"-"+String(month+1).padStart(2,"0");
+  const monthEntries=entries.filter(item=>item.dueKey.startsWith(monthKey));
+  const uniqueTasks=new Set(monthEntries.map(item=>item.task.id));
+  const overdue=monthEntries.filter(item=>item.status==="overdue").length;
+  $("calendar-month-label").textContent=new Intl.DateTimeFormat("ru-RU",{month:"long",year:"numeric"}).format(monthStart).replace(/^./,c=>c.toLocaleUpperCase("ru-RU"));
+  $("calendar-summary").innerHTML='<div class="calendar-summary-card"><span>Задач в месяце</span><strong>'+uniqueTasks.size+'</strong></div><div class="calendar-summary-card"><span>Поручений по срокам</span><strong>'+monthEntries.length+'</strong></div><div class="calendar-summary-card alert"><span>Просрочено</span><strong>'+overdue+'</strong></div>';
+  const todayKey=localIsoDate(new Date());
+  const cells=[];
+  for(let i=0;i<42;i++){
+    const day=new Date(gridStart.getFullYear(),gridStart.getMonth(),gridStart.getDate()+i),key=localIsoDate(day);
+    const dayEntries=entries.filter(item=>item.dueKey===key).sort((a,b)=>({critical:0,high:1,normal:2,low:3}[({Критический:"critical",Высокий:"high",Обычный:"normal",Низкий:"low"})[a.task.priority||"Обычный"]]??2)-({critical:0,high:1,normal:2,low:3}[({Критический:"critical",Высокий:"high",Обычный:"normal",Низкий:"low"})[b.task.priority||"Обычный"]]??2)||a.task.no-b.task.no);
+    const items=dayEntries.slice(0,3).map(item=>'<button type="button" class="calendar-event '+item.status+'" data-calendar-task="'+item.task.id+'" title="№'+item.task.no+' '+safe(item.task.title)+' — '+safe(name(item.login))+'"><span class="calendar-event-title">№'+item.task.no+' '+safe(item.task.title)+'</span><span class="calendar-event-assignee">'+safe(name(item.login))+'</span></button>').join("");
+    const more=dayEntries.length>3?'<div class="calendar-more">ещё '+(dayEntries.length-3)+'</div>':"";
+    cells.push('<div class="calendar-day '+(day.getMonth()!==month?"outside":"")+(key===todayKey?" today":"")+'" data-date="'+key+'"><div class="calendar-day-number">'+day.getDate()+'</div><div class="calendar-day-events">'+items+more+'</div></div>');
+  }
+  $("calendar-grid").innerHTML=cells.join("");
 }
 function analyticsQuery(){
   const from=$("analytics-from").value,to=$("analytics-to").value;
