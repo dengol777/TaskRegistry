@@ -90,6 +90,19 @@ async function init(){
     $("user").innerHTML=users.map(u=>`<option value="${safe(u.login)}">${safe(u.name)}</option>`).join("");
     $("user").value=current;
     $("user").onchange=()=>{current=$("user").value;managerTab="registry";$("notification-panel").hidden=true;$("notification-toggle").setAttribute("aria-expanded","false");draw();};
+    $("home-link").onclick=()=>{
+      managerTab="registry";
+      $("form").hidden=true;
+      $("show-create").hidden=current!=="manager";
+      $("template-quick-panel").hidden=true;
+      $("template-form").hidden=true;
+      editingTemplateId=null;
+      $("notification-panel").hidden=true;
+      $("notification-toggle").setAttribute("aria-expanded","false");
+      applyManagerTab();
+      window.scrollTo({top:0,behavior:"smooth"});
+    };
+
     $("notification-toggle").onclick=async()=>{
       const opening=$("notification-panel").hidden;
       $("notification-panel").hidden=!opening;
