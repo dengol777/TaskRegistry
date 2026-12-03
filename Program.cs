@@ -1,5 +1,7 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.IO.Compression;
+using System.Xml.Linq;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls("http://localhost:5088");
@@ -381,8 +383,381 @@ app.MapGet("/api/tasks/{id:guid}/history", (Guid id, string? user) =>
     return Results.Ok(new { legacy = current.Role == "manager" ? task.History : new List<string>(), events });
 });
 
+app.MapGet("/api/analytics", (DateTime? from, DateTime? to, string? assignee, string? status, string? user) =>
+{
+    if (User(user).Role != "manager") return Results.Forbid();
+    if (from.HasValue && to.HasValue && from.Value.Date > to.Value.Date)
+        return Results.BadRequest("Начало периода не может быть позже его окончания.");
+    return Results.Ok(BuildAnalytics(from, to, assignee, status));
+});
+app.MapGet("/api/analytics/export", (DateTime? from, DateTime? to, string? assignee, string? status, string? user) =>
+{
+    if (User(user).Role != "manager") return Results.Forbid();
+    if (from.HasValue && to.HasValue && from.Value.Date > to.Value.Date)
+        return Results.BadRequest("Начало периода не может быть позже его окончания.");
+    var report = BuildAnalytics(from, to, assignee, status);
+    var bytes = BuildExcel(report);
+    return Results.File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", $"TaskRegistry_report_{DateTime.Now:yyyyMMdd_HHmm}.xlsx");
+});
+app.MapGet("/api/analytics/export/powerpoint", (DateTime? from, DateTime? to, string? assignee, string? status, string? user) =>
+{
+    if (User(user).Role != "manager") return Results.Forbid();
+    if (from.HasValue && to.HasValue && from.Value.Date > to.Value.Date)
+        return Results.BadRequest("Начало периода не может быть позже его окончания.");
+    var report = BuildAnalytics(from, to, assignee, status);
+    var bytes = BuildPowerPoint(report);
+    return Results.File(bytes, "application/vnd.openxmlformats-officedocument.presentationml.presentation", $"TaskRegistry_report_{DateTime.Now:yyyyMMdd_HHmm}.pptx");
+});
 app.MapGet("/api/mail", () => Results.Text(File.Exists(mailPath) ? File.ReadAllText(mailPath) : "Пока уведомлений нет."));
 app.Run();
+
+AnalyticsReport BuildAnalytics(DateTime? from, DateTime? to, string? assignee, string? status)
+{
+    var today = DateTime.Today;
+    var periodFrom = from?.Date ?? new DateTime(today.Year, today.Month, 1);
+    var periodTo = to?.Date ?? today;
+    var selected = tasks.Where(t => t.Created.Date >= periodFrom && t.Created.Date <= periodTo).ToList();
+    if (!string.IsNullOrWhiteSpace(assignee) && assignee != "all")
+        selected = selected.Where(t => t.Assignees.Contains(assignee)).ToList();
+
+    string AssignmentState(TaskItem task, string login)
+    {
+        if (task.Accepted.Contains(login)) return "done";
+        if (task.Submitted.Contains(login)) return "review";
+        var due = task.DueBy.GetValueOrDefault(login, task.Due);
+        if (due != default && due.Date < today) return "overdue";
+        return "active";
+    }
+    string TaskState(TaskItem task)
+    {
+        if (task.Assignees.Count > 0 && task.Assignees.All(x => task.Accepted.Contains(x))) return "done";
+        if (task.Assignees.Any(x => task.Submitted.Contains(x))) return "review";
+        if (task.Assignees.Any(x => AssignmentState(task, x) == "overdue")) return "overdue";
+        return "active";
+    }
+    if (!string.IsNullOrWhiteSpace(status) && status != "all")
+    {
+        selected = selected.Where(t =>
+        {
+            var state = !string.IsNullOrWhiteSpace(assignee) && assignee != "all" && t.Assignees.Contains(assignee)
+                ? AssignmentState(t, assignee) : TaskState(t);
+            return state == status;
+        }).ToList();
+    }
+
+    DateTime? CompletionDate(TaskItem task)
+    {
+        if (task.Assignees.Count == 0 || !task.Assignees.All(x => task.Accepted.Contains(x))) return null;
+        var dates = task.Assignees.Select(login => task.Events
+            .Where(e => e.Type == "accepted" && e.TargetLogin == login)
+            .OrderByDescending(e => e.Date).Select(e => (DateTime?)e.Date).FirstOrDefault()).ToList();
+        if (dates.Any(x => !x.HasValue)) return null;
+        return dates.Max();
+    }
+    double? AssignmentDuration(TaskItem task, string login)
+    {
+        var acceptedAt = task.Events.Where(e => e.Type == "accepted" && e.TargetLogin == login)
+            .OrderByDescending(e => e.Date).Select(e => (DateTime?)e.Date).FirstOrDefault();
+        if (!acceptedAt.HasValue) return null;
+        var acknowledgedAt = task.Events.Where(e => e.TargetLogin == login && e.Type == "acknowledged")
+            .OrderBy(e => e.Date).Select(e => (DateTime?)e.Date).FirstOrDefault();
+        var assignedAt = task.Events.Where(e => e.TargetLogin == login && e.Type == "assigned")
+            .OrderBy(e => e.Date).Select(e => (DateTime?)e.Date).FirstOrDefault();
+        var startedAt = acknowledgedAt ?? assignedAt ?? task.Created;
+        return Math.Max(0, (acceptedAt.Value - startedAt).TotalDays);
+    }
+
+    var assignmentPairs = selected.SelectMany(t => t.Assignees.Select(login => (Task: t, Login: login))).ToList();
+    var acceptedAssignments = assignmentPairs.Count(x => x.Task.Accepted.Contains(x.Login));
+    var reviewAssignments = assignmentPairs.Count(x => x.Task.Submitted.Contains(x.Login));
+    var overdueAssignments = assignmentPairs.Count(x => AssignmentState(x.Task, x.Login) == "overdue");
+    var durations = assignmentPairs.Select(x => AssignmentDuration(x.Task, x.Login)).Where(x => x.HasValue).Select(x => x!.Value).ToList();
+    var returnedEvents = selected.SelectMany(t => t.Events.Where(e => e.Type == "returned" && e.Date.Date >= periodFrom && e.Date.Date <= periodTo)).ToList();
+
+    var assigneeRows = assignmentPairs.GroupBy(x => x.Login).Select(group =>
+    {
+        var pairs = group.ToList();
+        var ownDurations = pairs.Select(x => AssignmentDuration(x.Task, x.Login)).Where(x => x.HasValue).Select(x => x!.Value).ToList();
+        var accepted = pairs.Count(x => x.Task.Accepted.Contains(x.Login));
+        return new AssigneeAnalytics
+        {
+            Login = group.Key,
+            Name = DisplayName(group.Key),
+            Assignments = pairs.Count,
+            Accepted = accepted,
+            OnReview = pairs.Count(x => x.Task.Submitted.Contains(x.Login)),
+            Overdue = pairs.Count(x => AssignmentState(x.Task, x.Login) == "overdue"),
+            Returns = pairs.Sum(x => x.Task.Events.Count(e => e.Type == "returned" && e.TargetLogin == x.Login && e.Date.Date >= periodFrom && e.Date.Date <= periodTo)),
+            CompletionRate = pairs.Count == 0 ? 0 : Math.Round(accepted * 100.0 / pairs.Count, 1),
+            AverageDays = ownDurations.Count == 0 ? null : Math.Round(ownDurations.Average(), 1)
+        };
+    }).OrderByDescending(x => x.Assignments).ThenBy(x => x.Name).ToList();
+
+    var monthRows = new List<MonthlyAnalytics>();
+    var month = new DateTime(periodFrom.Year, periodFrom.Month, 1);
+    var lastMonth = new DateTime(periodTo.Year, periodTo.Month, 1);
+    while (month <= lastMonth)
+    {
+        var next = month.AddMonths(1);
+        monthRows.Add(new MonthlyAnalytics
+        {
+            Month = month.ToString("MM.yyyy"),
+            Created = selected.Count(t => t.Created >= month && t.Created < next),
+            Completed = selected.Count(t => CompletionDate(t) is DateTime completed && completed >= month && completed < next)
+        });
+        month = next;
+    }
+
+    var taskRows = selected.OrderBy(x => x.No).Select(t => new TaskAnalyticsRow
+    {
+        No = t.No,
+        Title = t.Title,
+        Created = t.Created,
+        Due = !string.IsNullOrWhiteSpace(assignee) && assignee != "all" && t.Assignees.Contains(assignee)
+            ? t.DueBy.GetValueOrDefault(assignee, t.Due)
+            : t.Assignees.Count == 0 ? t.Due : t.Assignees.Select(login => t.DueBy.GetValueOrDefault(login, t.Due)).DefaultIfEmpty(t.Due).Max(),
+        Status = (!string.IsNullOrWhiteSpace(assignee) && assignee != "all" && t.Assignees.Contains(assignee) ? AssignmentState(t, assignee) : TaskState(t)) switch { "done" => "Завершена", "review" => "На проверке", "overdue" => "Просрочена", _ => "В работе" },
+        Assignees = string.Join(", ", t.Assignees.Select(DisplayName)),
+        AssignmentCount = t.Assignees.Count,
+        AcceptedCount = t.Assignees.Count(login => t.Accepted.Contains(login))
+    }).ToList();
+
+    return new AnalyticsReport
+    {
+        From = periodFrom,
+        To = periodTo,
+        Summary = new AnalyticsSummary
+        {
+            Tasks = selected.Count,
+            CompletedTasks = selected.Count(t => TaskState(t) == "done"),
+            ActiveTasks = selected.Count(t => TaskState(t) == "active"),
+            OverdueTasks = selected.Count(t => TaskState(t) == "overdue"),
+            ReviewTasks = selected.Count(t => TaskState(t) == "review"),
+            Assignments = assignmentPairs.Count,
+            AcceptedAssignments = acceptedAssignments,
+            ReviewAssignments = reviewAssignments,
+            OverdueAssignments = overdueAssignments,
+            Returns = returnedEvents.Count,
+            AverageDays = durations.Count == 0 ? null : Math.Round(durations.Average(), 1)
+        },
+        Assignees = assigneeRows,
+        Monthly = monthRows,
+        TaskRows = taskRows
+    };
+}
+
+
+byte[] BuildPowerPoint(AnalyticsReport report)
+{
+    XNamespace p = "http://schemas.openxmlformats.org/presentationml/2006/main";
+    XNamespace a = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    XNamespace r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    XNamespace rel = "http://schemas.openxmlformats.org/package/2006/relationships";
+    XNamespace ct = "http://schemas.openxmlformats.org/package/2006/content-types";
+    const long W = 12192000, H = 6858000;
+    int shapeId = 2;
+    var shapes = new List<XElement>();
+    XElement Text(string value, long x, long y, long cx, long cy, int size, string color = "243247", bool bold = false, string align = "l")
+    {
+        var id = shapeId++;
+        return new XElement(p + "sp",
+            new XElement(p + "nvSpPr", new XElement(p + "cNvPr", new XAttribute("id", id), new XAttribute("name", "Text " + id)), new XElement(p + "cNvSpPr"), new XElement(p + "nvPr")),
+            new XElement(p + "spPr", new XElement(a + "xfrm", new XElement(a + "off", new XAttribute("x", x), new XAttribute("y", y)), new XElement(a + "ext", new XAttribute("cx", cx), new XAttribute("cy", cy))), new XElement(a + "prstGeom", new XAttribute("prst", "rect"), new XElement(a + "avLst")), new XElement(a + "noFill"), new XElement(a + "ln", new XElement(a + "noFill"))),
+            new XElement(p + "txBody", new XElement(a + "bodyPr", new XAttribute("wrap", "square"), new XAttribute("anchor", "ctr")), new XElement(a + "lstStyle"),
+                new XElement(a + "p", new XElement(a + "pPr", new XAttribute("algn", align)),
+                    new XElement(a + "r", new XElement(a + "rPr", new XAttribute("lang", "ru-RU"), new XAttribute("sz", size), new XAttribute("b", bold ? 1 : 0), new XElement(a + "solidFill", new XElement(a + "srgbClr", new XAttribute("val", color))), new XElement(a + "latin", new XAttribute("typeface", "Arial"))), new XElement(a + "t", value)),
+                    new XElement(a + "endParaRPr", new XAttribute("lang", "ru-RU")))));
+    }
+    XElement Rect(long x, long y, long cx, long cy, string color)
+    {
+        var id = shapeId++;
+        return new XElement(p + "sp",
+            new XElement(p + "nvSpPr", new XElement(p + "cNvPr", new XAttribute("id", id), new XAttribute("name", "Shape " + id)), new XElement(p + "cNvSpPr"), new XElement(p + "nvPr")),
+            new XElement(p + "spPr", new XElement(a + "xfrm", new XElement(a + "off", new XAttribute("x", x), new XAttribute("y", y)), new XElement(a + "ext", new XAttribute("cx", cx), new XAttribute("cy", cy))), new XElement(a + "prstGeom", new XAttribute("prst", "rect"), new XElement(a + "avLst")), new XElement(a + "solidFill", new XElement(a + "srgbClr", new XAttribute("val", color))), new XElement(a + "ln", new XElement(a + "noFill"))));
+    }
+    XElement GroupTree(bool includeShapes = true) => new XElement(p + "spTree",
+        new XElement(p + "nvGrpSpPr", new XElement(p + "cNvPr", new XAttribute("id", 1), new XAttribute("name", "")), new XElement(p + "cNvGrpSpPr"), new XElement(p + "nvPr")),
+        new XElement(p + "grpSpPr", new XElement(a + "xfrm", new XElement(a + "off", new XAttribute("x", 0), new XAttribute("y", 0)), new XElement(a + "ext", new XAttribute("cx", 0), new XAttribute("cy", 0)), new XElement(a + "chOff", new XAttribute("x", 0), new XAttribute("y", 0)), new XElement(a + "chExt", new XAttribute("cx", 0), new XAttribute("cy", 0)))),
+        includeShapes ? (object)shapes : Enumerable.Empty<XElement>());
+    string F(int n) => n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    var s = report.Summary;
+    shapes.Add(Rect(0, 0, W, H, "F5F7FA"));
+    shapes.Add(Text("ОТЧЁТ ПО ЗАДАЧАМ СЛУЖБЫ ОТ", 420000, 220000, 11200000, 480000, 2500, "18324B", true));
+    shapes.Add(Text($"Период: {report.From:dd.MM.yyyy} — {report.To:dd.MM.yyyy}", 430000, 720000, 11000000, 300000, 1200, "637386"));
+    var kpis = new[] {
+        ("Всего задач", s.Tasks, "2F6F9F"),
+        ("Завершено", s.CompletedTasks, "26966A"),
+        ("В работе", s.ActiveTasks, "4388C5"),
+        ("На проверке", s.ReviewTasks, "D99A32"),
+        ("Просрочено", s.OverdueTasks, "D45B57")
+    };
+    long cardY = 1250000, cardW = 2110000, cardGap = 110000;
+    for (int i = 0; i < kpis.Length; i++)
+    {
+        long x = 420000 + i * (cardW + cardGap);
+        shapes.Add(Rect(x, cardY, cardW, 1050000, "FFFFFF"));
+        shapes.Add(Rect(x, cardY, 45000, 1050000, kpis[i].Item3));
+        shapes.Add(Text(kpis[i].Item1, x + 150000, cardY + 120000, cardW - 220000, 250000, 1100, "637386"));
+        shapes.Add(Text(F(kpis[i].Item2), x + 150000, cardY + 430000, cardW - 220000, 450000, 2500, "243247", true));
+    }
+    shapes.Add(Text("РАСПРЕДЕЛЕНИЕ ЗАДАЧ", 450000, 2600000, 5300000, 360000, 1500, "18324B", true));
+    var statuses = new[] { ("Завершено", s.CompletedTasks, "26966A"), ("В работе", s.ActiveTasks, "4388C5"), ("На проверке", s.ReviewTasks, "D99A32"), ("Просрочено", s.OverdueTasks, "D45B57") };
+    int maxStatus = Math.Max(1, statuses.Max(x => x.Item2));
+    for (int i = 0; i < statuses.Length; i++)
+    {
+        long y = 3100000 + i * 570000;
+        shapes.Add(Text(statuses[i].Item1, 470000, y, 1500000, 280000, 1050, "39495B"));
+        shapes.Add(Rect(2050000, y + 50000, 3000000, 170000, "E4EAF0"));
+        if (statuses[i].Item2 > 0) shapes.Add(Rect(2050000, y + 50000, Math.Max(50000, 3000000L * statuses[i].Item2 / maxStatus), 170000, statuses[i].Item3));
+        shapes.Add(Text(F(statuses[i].Item2), 5200000, y, 450000, 280000, 1050, "243247", true));
+    }
+    shapes.Add(Text("ИСПОЛНИТЕЛИ", 7000000, 2600000, 4500000, 360000, 1500, "18324B", true));
+    var people = report.Assignees.OrderByDescending(x => x.CompletionRate).Take(5).ToList();
+    if (people.Count == 0) shapes.Add(Text("Нет данных по исполнителям", 7050000, 3150000, 4200000, 350000, 1100, "637386"));
+    for (int i = 0; i < people.Count; i++)
+    {
+        var person = people[i];
+        long y = 3100000 + i * 620000;
+        shapes.Add(Text(person.Name, 7050000, y, 2700000, 250000, 950, "39495B", true));
+        shapes.Add(Text($"{person.CompletionRate:0.#}%  ({person.Accepted}/{person.Assignments})", 9900000, y, 1800000, 250000, 900, "637386", false, "r"));
+        shapes.Add(Rect(7050000, y + 300000, 4550000, 130000, "E4EAF0"));
+        if (person.CompletionRate > 0) shapes.Add(Rect(7050000, y + 300000, (long)(4550000 * Math.Clamp(person.CompletionRate, 0, 100) / 100), 130000, "4388C5"));
+    }
+    shapes.Add(Text($"Поручений: {s.Assignments}    Принято: {s.AcceptedAssignments}    Возвраты: {s.Returns}    Среднее время: {(s.AverageDays.HasValue ? s.AverageDays.Value.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + " дн." : "—")}", 450000, 6350000, 11200000, 300000, 1000, "637386"));
+    var slide = new XDocument(new XElement(p + "sld", new XAttribute(XNamespace.Xmlns + "a", a), new XAttribute(XNamespace.Xmlns + "r", r), new XAttribute("showMasterSp", 1), new XElement(p + "cSld", new XAttribute("name", "Аналитика"), GroupTree()), new XElement(p + "clrMapOvr", new XElement(a + "masterClrMapping"))));
+    var master = new XDocument(new XElement(p + "sldMaster", new XAttribute(XNamespace.Xmlns + "a", a), new XAttribute(XNamespace.Xmlns + "r", r),
+        new XElement(p + "cSld", GroupTree(false)), new XElement(p + "clrMap", new XAttribute("bg1", "lt1"), new XAttribute("tx1", "dk1"), new XAttribute("bg2", "lt2"), new XAttribute("tx2", "dk2"), new XAttribute("accent1", "accent1"), new XAttribute("accent2", "accent2"), new XAttribute("accent3", "accent3"), new XAttribute("accent4", "accent4"), new XAttribute("accent5", "accent5"), new XAttribute("accent6", "accent6"), new XAttribute("hlink", "hlink"), new XAttribute("folHlink", "folHlink")),
+        new XElement(p + "sldLayoutIdLst", new XElement(p + "sldLayoutId", new XAttribute("id", 1), new XAttribute(r + "id", "rId1"))),
+        new XElement(p + "txStyles",
+            new XElement(p + "titleStyle", new XElement(a + "lvl1pPr", new XElement(a + "defRPr", new XAttribute("lang", "ru-RU"), new XElement(a + "latin", new XAttribute("typeface", "Arial"))))),
+            new XElement(p + "bodyStyle", new XElement(a + "lvl1pPr", new XElement(a + "defRPr", new XAttribute("lang", "ru-RU"), new XElement(a + "latin", new XAttribute("typeface", "Arial"))))),
+            new XElement(p + "otherStyle", new XElement(a + "lvl1pPr", new XElement(a + "defRPr", new XAttribute("lang", "ru-RU"), new XElement(a + "latin", new XAttribute("typeface", "Arial"))))))));
+    var layout = new XDocument(new XElement(p + "sldLayout", new XAttribute(XNamespace.Xmlns + "a", a), new XAttribute(XNamespace.Xmlns + "r", r), new XAttribute("type", "blank"), new XAttribute("preserve", 1), new XElement(p + "cSld", GroupTree(false)), new XElement(p + "clrMapOvr", new XElement(a + "masterClrMapping"))));
+    var theme = XDocument.Parse("""<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="TaskRegistry"><a:themeElements><a:clrScheme name="TaskRegistry"><a:dk1><a:srgbClr val="243247"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="18324B"/></a:dk2><a:lt2><a:srgbClr val="F5F7FA"/></a:lt2><a:accent1><a:srgbClr val="4388C5"/></a:accent1><a:accent2><a:srgbClr val="26966A"/></a:accent2><a:accent3><a:srgbClr val="D99A32"/></a:accent3><a:accent4><a:srgbClr val="D45B57"/></a:accent4><a:accent5><a:srgbClr val="637386"/></a:accent5><a:accent6><a:srgbClr val="2F6F9F"/></a:accent6><a:hlink><a:srgbClr val="0000FF"/></a:hlink><a:folHlink><a:srgbClr val="800080"/></a:folHlink></a:clrScheme><a:fontScheme name="Arial"><a:majorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme><a:fmtScheme name="Plain"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="12700"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>""");
+    using var memory = new MemoryStream();
+    using (var archive = new ZipArchive(memory, ZipArchiveMode.Create, true))
+    {
+        void Add(string path, XDocument doc)
+        {
+            var entry = archive.CreateEntry(path, CompressionLevel.Optimal);
+            using var stream = entry.Open(); doc.Save(stream);
+        }
+        void AddText(string path, string xml)
+        {
+            var entry = archive.CreateEntry(path, CompressionLevel.Optimal);
+            using var writer = new StreamWriter(entry.Open(), new System.Text.UTF8Encoding(false)); writer.Write(xml);
+        }
+        Add("[Content_Types].xml", new XDocument(new XElement(ct + "Types",
+            new XElement(ct + "Default", new XAttribute("Extension", "rels"), new XAttribute("ContentType", "application/vnd.openxmlformats-package.relationships+xml")),
+            new XElement(ct + "Default", new XAttribute("Extension", "xml"), new XAttribute("ContentType", "application/xml")),
+            new XElement(ct + "Override", new XAttribute("PartName", "/ppt/presentation.xml"), new XAttribute("ContentType", "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml")),
+            new XElement(ct + "Override", new XAttribute("PartName", "/ppt/slides/slide1.xml"), new XAttribute("ContentType", "application/vnd.openxmlformats-officedocument.presentationml.slide+xml")),
+            new XElement(ct + "Override", new XAttribute("PartName", "/ppt/slideLayouts/slideLayout1.xml"), new XAttribute("ContentType", "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml")),
+            new XElement(ct + "Override", new XAttribute("PartName", "/ppt/slideMasters/slideMaster1.xml"), new XAttribute("ContentType", "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml")),
+            new XElement(ct + "Override", new XAttribute("PartName", "/ppt/theme/theme1.xml"), new XAttribute("ContentType", "application/vnd.openxmlformats-officedocument.theme+xml")))));
+        AddText("_rels/.rels", """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>""");
+        Add("ppt/presentation.xml", new XDocument(new XElement(p + "presentation", new XAttribute(XNamespace.Xmlns + "r", r), new XElement(p + "sldMasterIdLst", new XElement(p + "sldMasterId", new XAttribute("id", 2147483648L), new XAttribute(r + "id", "rId1"))), new XElement(p + "sldIdLst", new XElement(p + "sldId", new XAttribute("id", 256), new XAttribute(r + "id", "rId2"))), new XElement(p + "sldSz", new XAttribute("cx", W), new XAttribute("cy", H), new XAttribute("type", "screen16x9")), new XElement(p + "notesSz", new XAttribute("cx", 6858000), new XAttribute("cy", 9144000)))));
+        AddText("ppt/_rels/presentation.xml.rels", """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>""");
+        Add("ppt/slides/slide1.xml", slide);
+        AddText("ppt/slides/_rels/slide1.xml.rels", """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>""");
+        Add("ppt/slideMasters/slideMaster1.xml", master);
+        AddText("ppt/slideMasters/_rels/slideMaster1.xml.rels", """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/></Relationships>""");
+        Add("ppt/slideLayouts/slideLayout1.xml", layout);
+        AddText("ppt/slideLayouts/_rels/slideLayout1.xml.rels", """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>""");
+        Add("ppt/theme/theme1.xml", theme);
+    }
+    return memory.ToArray();
+}
+
+byte[] BuildExcel(AnalyticsReport report)
+{
+    XNamespace main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    XNamespace rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    XNamespace pkgRel = "http://schemas.openxmlformats.org/package/2006/relationships";
+    XNamespace content = "http://schemas.openxmlformats.org/package/2006/content-types";
+
+    string ColumnName(int number)
+    {
+        var result = "";
+        while (number > 0) { number--; result = (char)('A' + number % 26) + result; number /= 26; }
+        return result;
+    }
+    XElement MakeSheet(IEnumerable<object?[]> data)
+    {
+        var sheetData = new XElement(main + "sheetData");
+        var rowIndex = 0;
+        foreach (var row in data)
+        {
+            rowIndex++;
+            var cells = new List<XElement>();
+            for (var i = 0; i < row.Length; i++)
+            {
+                var value = row[i];
+                var cell = new XElement(main + "c", new XAttribute("r", ColumnName(i + 1) + rowIndex));
+                if (value is null) { cell.SetAttributeValue("t", "inlineStr"); cell.Add(new XElement(main + "is", new XElement(main + "t", "—"))); }
+                else if (value is int || value is long || value is double || value is decimal)
+                { cell.SetAttributeValue("t", "n"); cell.Add(new XElement(main + "v", Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture))); }
+                else
+                { cell.SetAttributeValue("t", "inlineStr"); cell.Add(new XElement(main + "is", new XElement(main + "t", new XAttribute(XNamespace.Xml + "space", "preserve"), Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? ""))); }
+                cells.Add(cell);
+            }
+            sheetData.Add(new XElement(main + "row", new XAttribute("r", rowIndex), cells));
+        }
+        return new XElement(main + "worksheet", new XElement(main + "sheetViews", new XElement(main + "sheetView", new XAttribute("workbookViewId", 0))), sheetData);
+    }
+    var summaryRows = new List<object?[]>
+    {
+        new object?[] { "Показатель", "Значение" },
+        new object?[] { "Период с", report.From.ToString("dd.MM.yyyy") },
+        new object?[] { "Период по", report.To.ToString("dd.MM.yyyy") },
+        new object?[] { "Всего задач", report.Summary.Tasks },
+        new object?[] { "Завершено задач", report.Summary.CompletedTasks },
+        new object?[] { "В работе", report.Summary.ActiveTasks },
+        new object?[] { "Просрочено задач", report.Summary.OverdueTasks },
+        new object?[] { "На проверке", report.Summary.ReviewTasks },
+        new object?[] { "Исполнительских поручений", report.Summary.Assignments },
+        new object?[] { "Принято поручений", report.Summary.AcceptedAssignments },
+        new object?[] { "На проверке (поручения)", report.Summary.ReviewAssignments },
+        new object?[] { "Просрочено (поручения)", report.Summary.OverdueAssignments },
+        new object?[] { "Возвраты на доработку за период", report.Summary.Returns },
+        new object?[] { "Среднее время от принятия к исполнению до приёмки, дней", report.Summary.AverageDays }
+    };
+    var assigneeRows = new List<object?[]> { new object?[] { "Исполнитель", "Поручений", "Принято", "На проверке", "Просрочено", "Возвраты", "Выполнение, %", "Среднее время, дней" } };
+    assigneeRows.AddRange(report.Assignees.Select(x => new object?[] { x.Name, x.Assignments, x.Accepted, x.OnReview, x.Overdue, x.Returns, x.CompletionRate, x.AverageDays }));
+    var monthlyRows = new List<object?[]> { new object?[] { "Месяц", "Создано задач", "Завершено задач" } };
+    monthlyRows.AddRange(report.Monthly.Select(x => new object?[] { x.Month, x.Created, x.Completed }));
+    var taskRows = new List<object?[]> { new object?[] { "№", "Задача", "Создана", "Индивидуальный/максимальный срок", "Статус", "Исполнители", "Поручений", "Принято" } };
+    taskRows.AddRange(report.TaskRows.Select(x => new object?[] { x.No, x.Title, x.Created.ToString("dd.MM.yyyy"), x.Due.ToString("dd.MM.yyyy"), x.Status, x.Assignees, x.AssignmentCount, x.AcceptedCount }));
+
+    using var memory = new MemoryStream();
+    using (var archive = new ZipArchive(memory, ZipArchiveMode.Create, true))
+    {
+        void Add(string path, XDocument document)
+        {
+            var entry = archive.CreateEntry(path, CompressionLevel.Optimal);
+            using var stream = entry.Open();
+            document.Save(stream);
+        }
+        Add("[Content_Types].xml", new XDocument(new XElement(content + "Types",
+            new XElement(content + "Default", new XAttribute("Extension", "rels"), new XAttribute("ContentType", "application/vnd.openxmlformats-package.relationships+xml")),
+            new XElement(content + "Default", new XAttribute("Extension", "xml"), new XAttribute("ContentType", "application/xml")),
+            new XElement(content + "Override", new XAttribute("PartName", "/xl/workbook.xml"), new XAttribute("ContentType", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml")),
+            Enumerable.Range(1, 4).Select(i => new XElement(content + "Override", new XAttribute("PartName", $"/xl/worksheets/sheet{i}.xml"), new XAttribute("ContentType", "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"))))));
+        Add("_rels/.rels", new XDocument(new XElement(pkgRel + "Relationships", new XElement(pkgRel + "Relationship", new XAttribute("Id", "rId1"), new XAttribute("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"), new XAttribute("Target", "xl/workbook.xml")))));
+        Add("xl/workbook.xml", new XDocument(new XElement(main + "workbook", new XAttribute(XNamespace.Xmlns + "r", rel), new XElement(main + "sheets",
+            new XElement(main + "sheet", new XAttribute("name", "Сводка"), new XAttribute("sheetId", 1), new XAttribute(rel + "id", "rId1")),
+            new XElement(main + "sheet", new XAttribute("name", "Исполнители"), new XAttribute("sheetId", 2), new XAttribute(rel + "id", "rId2")),
+            new XElement(main + "sheet", new XAttribute("name", "Динамика"), new XAttribute("sheetId", 3), new XAttribute(rel + "id", "rId3")),
+            new XElement(main + "sheet", new XAttribute("name", "Задачи"), new XAttribute("sheetId", 4), new XAttribute(rel + "id", "rId4"))))));
+        Add("xl/_rels/workbook.xml.rels", new XDocument(new XElement(pkgRel + "Relationships",
+            Enumerable.Range(1, 4).Select(i => new XElement(pkgRel + "Relationship", new XAttribute("Id", $"rId{i}"), new XAttribute("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"), new XAttribute("Target", $"worksheets/sheet{i}.xml"))))));
+        Add("xl/worksheets/sheet1.xml", new XDocument(MakeSheet(summaryRows)));
+        Add("xl/worksheets/sheet2.xml", new XDocument(MakeSheet(assigneeRows)));
+        Add("xl/worksheets/sheet3.xml", new XDocument(MakeSheet(monthlyRows)));
+        Add("xl/worksheets/sheet4.xml", new XDocument(MakeSheet(taskRows)));
+    }
+    return memory.ToArray();
+}
 
 record UserInfo(string Login, string Name, string Email, string Role);
 record CreateTask(string Title, string? Description, DateTime Due, List<string> Assignees);
@@ -467,4 +842,58 @@ class TaskEvent
     public string ActorName { get; set; } = "";
     public string? TargetLogin { get; set; }
     public string Description { get; set; } = "";
+}
+
+
+class AnalyticsReport
+{
+    public DateTime From { get; set; }
+    public DateTime To { get; set; }
+    public AnalyticsSummary Summary { get; set; } = new();
+    public List<AssigneeAnalytics> Assignees { get; set; } = new();
+    public List<MonthlyAnalytics> Monthly { get; set; } = new();
+    public List<TaskAnalyticsRow> TaskRows { get; set; } = new();
+}
+class AnalyticsSummary
+{
+    public int Tasks { get; set; }
+    public int CompletedTasks { get; set; }
+    public int ActiveTasks { get; set; }
+    public int OverdueTasks { get; set; }
+    public int ReviewTasks { get; set; }
+    public int Assignments { get; set; }
+    public int AcceptedAssignments { get; set; }
+    public int ReviewAssignments { get; set; }
+    public int OverdueAssignments { get; set; }
+    public int Returns { get; set; }
+    public double? AverageDays { get; set; }
+}
+class AssigneeAnalytics
+{
+    public string Login { get; set; } = "";
+    public string Name { get; set; } = "";
+    public int Assignments { get; set; }
+    public int Accepted { get; set; }
+    public int OnReview { get; set; }
+    public int Overdue { get; set; }
+    public int Returns { get; set; }
+    public double CompletionRate { get; set; }
+    public double? AverageDays { get; set; }
+}
+class MonthlyAnalytics
+{
+    public string Month { get; set; } = "";
+    public int Created { get; set; }
+    public int Completed { get; set; }
+}
+class TaskAnalyticsRow
+{
+    public int No { get; set; }
+    public string Title { get; set; } = "";
+    public DateTime Created { get; set; }
+    public DateTime Due { get; set; }
+    public string Status { get; set; } = "";
+    public string Assignees { get; set; } = "";
+    public int AssignmentCount { get; set; }
+    public int AcceptedCount { get; set; }
 }

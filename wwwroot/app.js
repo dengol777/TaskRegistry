@@ -1,5 +1,5 @@
-const $=id=>document.getElementById(id);
-let current="manager",users=[],allTasks=[],notificationItems=[];
+﻿const $=id=>document.getElementById(id);
+let current="manager",users=[],allTasks=[],notificationItems=[],managerTab="registry";
 const ruDate=new Intl.DateTimeFormat("ru-RU",{day:"2-digit",month:"long",year:"numeric"});
 function api(url,opts={}){
   const isForm=opts.body instanceof FormData;
@@ -22,13 +22,13 @@ function hasPendingReview(task){return current==="manager"?(task.assignees||[]).
 function pendingFor(task,login){return [...(task.extensions||[])].reverse().find(x=>x.by===login&&x.state==="Ожидает решения");}
 function latestFor(task,login){return [...(task.extensions||[])].reverse().find(x=>x.by===login);}
 function taskOverdue(task){return (task.assignees||[]).some(login=>isOverdue(task,login));}
-function updateStats(tasks){const done=tasks.filter(t=>(t.assignees||[]).length>0&&t.assignees.every(login=>ownAccepted(t,login))).length;$ ("stat-total").textContent=tasks.length;$("stat-done").textContent=done;$("stat-active").textContent=tasks.length-done;$("stat-overdue").textContent=tasks.filter(t=>!((t.assignees||[]).length>0&&t.assignees.every(login=>ownAccepted(t,login)))&&taskOverdue(t)).length;$("record-count").textContent=`${tasks.length} ${tasks.length===1?"задача":tasks.length>=2&&tasks.length<=4?"задачи":"задач"}`;}
+function updateStats(tasks){const done=tasks.filter(isTaskDone).length;const review=tasks.filter(t=>!isTaskDone(t)&&hasPendingReview(t)).length;const overdue=tasks.filter(t=>!isTaskDone(t)&&!hasPendingReview(t)&&taskOverdue(t)).length;const active=tasks.length-done-review-overdue;$("stat-total").textContent=tasks.length;$("stat-active").textContent=active;$("stat-review").textContent=review;$("stat-overdue").textContent=overdue;$("stat-done").textContent=done;$("record-count").textContent=`${tasks.length} ${tasks.length===1?"задача":tasks.length>=2&&tasks.length<=4?"задачи":"задач"}`;}
 async function init(){
   try{
     users=await(await fetch("/api/users")).json();
     $("user").innerHTML=users.map(u=>`<option value="${safe(u.login)}">${safe(u.name)}</option>`).join("");
     $("user").value=current;
-    $("user").onchange=()=>{current=$("user").value;$("notification-panel").hidden=true;$("notification-toggle").setAttribute("aria-expanded","false");draw();};
+    $("user").onchange=()=>{current=$("user").value;managerTab="registry";$("notification-panel").hidden=true;$("notification-toggle").setAttribute("aria-expanded","false");draw();};
     $("notification-toggle").onclick=async()=>{
       const opening=$("notification-panel").hidden;
       $("notification-panel").hidden=!opening;
@@ -41,6 +41,7 @@ async function init(){
       const notification=notificationItems.find(x=>x.id===item.dataset.notificationId);if(!notification)return;
       try{
         if(!notification.read)await api(`/api/notifications/${notification.id}/read`,{method:"POST"});
+        if(current==="manager")managerTab="registry";
         $("notification-panel").hidden=true;$("notification-toggle").setAttribute("aria-expanded","false");
         $("search").value="";$("filter").value="all";if(current==="manager")$("assignee-filter").value="all";
         await draw();
@@ -50,6 +51,15 @@ async function init(){
     });
     const specialistOptions=users.filter(u=>u.role==="specialist").map(u=>`<option value="${safe(u.login)}">${safe(u.name)}</option>`).join("");
     $("assignee-filter").innerHTML='<option value="all">Все специалисты</option>'+specialistOptions;
+    $("analytics-assignee").innerHTML='<option value="all">Все специалисты</option>'+specialistOptions;
+    const now=new Date(),monthStart=new Date(now.getFullYear(),now.getMonth(),1);
+    const isoLocal=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+    $("analytics-from").value=isoLocal(monthStart);$("analytics-to").value=isoLocal(now);
+    $("analytics-refresh").onclick=loadAnalytics;
+    $("analytics-export").onclick=exportAnalytics;
+    $("analytics-pdf").onclick=exportPdf;
+    $("tab-registry").onclick=()=>setManagerTab("registry");
+    $("tab-analytics").onclick=()=>setManagerTab("analytics");
     function refreshAssigneeFields(){
       const selects=[...$("assignee-fields").querySelectorAll(".assignee-select")];
       const selected=selects.map(x=>x.value).filter(Boolean);
@@ -97,10 +107,149 @@ async function draw(){
     $("filter").querySelector('option[value="done"]').textContent=manager?"Завершённые (все приняты)":"Завершённые мной (приняты)";
     $("search").placeholder=manager?"Поиск по задачам и исполнителям":"Поиск по моим задачам";
     $("mail-panel").hidden=!manager;
+    $("manager-tabs").hidden=!manager;
+    if(!manager)managerTab="registry";
+    applyManagerTab();
     updateStats(allTasks);renderTasks();
+    if(manager&&managerTab==="analytics")await loadAnalytics();
     await refreshNotifications();
     if(manager)$("mail").textContent=await(await fetch("/api/mail")).text();
   }catch(error){$("tasks").innerHTML=`<div class="empty-state">Ошибка загрузки: ${safe(error.message)}</div>`;}
+}
+function applyManagerTab(){
+  const manager=current==="manager";
+  const analytics=manager&&managerTab==="analytics";
+  $("registry-panel").hidden=analytics;
+  $("analytics-panel").hidden=!analytics;
+  $("tab-registry").classList.toggle("active",!analytics);
+  $("tab-analytics").classList.toggle("active",analytics);
+  $("tab-registry").setAttribute("aria-selected",String(!analytics));
+  $("tab-analytics").setAttribute("aria-selected",String(analytics));
+}
+function setManagerTab(tab){
+  if(current!=="manager")return;
+  managerTab=tab==="analytics"?"analytics":"registry";
+  applyManagerTab();
+  if(managerTab==="analytics")loadAnalytics();
+}
+function analyticsQuery(){
+  const from=$("analytics-from").value,to=$("analytics-to").value;
+  if(!from||!to)throw Error("Укажите начало и окончание периода.");
+  if(from>to)throw Error("Начало периода не может быть позже его окончания.");
+  const params=new URLSearchParams({from,to,assignee:$("analytics-assignee").value,status:$("analytics-status").value});
+  return params;
+}
+async function loadAnalytics(){
+  const button=$("analytics-refresh");button.disabled=true;
+  $("analytics-error").hidden=true;
+  try{
+    const report=await api(`/api/analytics?${analyticsQuery().toString()}`);
+    renderAnalytics(report);
+  }catch(error){$("analytics-error").textContent=error.message;$("analytics-error").hidden=false;}
+  finally{button.disabled=false;}
+}
+function renderAnalytics(report){
+  const s=report.summary||{};
+  const values={"an-tasks":s.tasks??0,"an-done":s.completedTasks??0,"an-active":s.activeTasks??0,"an-overdue":s.overdueTasks??0,"an-review":s.reviewTasks??0,"an-assignments":s.assignments??0,"an-accepted":s.acceptedAssignments??0,"an-review-assignments":s.reviewAssignments??0,"an-overdue-assignments":s.overdueAssignments??0,"an-returns":s.returns??0,"an-average":s.averageDays==null?"—":`${s.averageDays} дн.`};
+  for(const [id,value] of Object.entries(values))$(id).textContent=value;
+  renderStatusChart(s);
+  renderPerformanceChart(report.assignees||[]);
+  const months=report.monthly||[],maxValue=Math.max(1,...months.flatMap(x=>[x.created||0,x.completed||0]));
+  $("analytics-monthly").innerHTML=months.length?months.map(item=>{
+    const created=Math.max(0,Number(item.created)||0),completed=Math.max(0,Number(item.completed)||0);
+    return `<div class="month-row"><span class="month-label">${safe(item.month)}</span><div class="month-bars"><div class="month-bar created" data-width="${created/maxValue*100}" title="Создано: ${created}"></div><div class="month-bar completed" data-width="${completed/maxValue*100}" title="Завершено: ${completed}"></div></div><span class="month-values">${created} / ${completed}</span></div>`;
+  }).join(""):'<div class="analytics-empty">За выбранный период нет данных.</div>';
+  requestAnimationFrame(()=>document.querySelectorAll(".month-bar[data-width]").forEach(bar=>{bar.style.width=`${bar.dataset.width}%`;}));
+  const people=report.assignees||[];
+  $("analytics-assignee-table").innerHTML=people.length?`<table class="analytics-table"><thead><tr><th>Исполнитель</th><th>Поручений</th><th>Принято</th><th>На проверке</th><th>Просрочено</th><th>Возвраты</th><th>Выполнение</th><th>Среднее время</th></tr></thead><tbody>${people.map(x=>`<tr><td>${safe(x.name)}</td><td>${x.assignments}</td><td>${x.accepted}</td><td>${x.onReview}</td><td>${x.overdue}</td><td>${x.returns}</td><td><span class="rate-cell">${x.completionRate}%</span></td><td>${x.averageDays==null?"—":`${x.averageDays} дн.`}</td></tr>`).join("")}</tbody></table>`:'<div class="analytics-empty">Нет поручений по выбранным условиям.</div>';
+  const taskRows=report.taskRows||[];
+  $("analytics-task-count").textContent=`${taskRows.length} задач`;
+  $("analytics-task-table").innerHTML=taskRows.length?`<table class="analytics-table task-report-table"><thead><tr><th>№</th><th>Задача</th><th>Создана</th><th>Срок*</th><th>Статус</th><th>Исполнители</th><th>Принято</th></tr></thead><tbody>${taskRows.map(x=>`<tr><td>${x.no}</td><td>${safe(x.title)}</td><td>${date(x.created)}</td><td>${date(x.due)}</td><td>${safe(x.status)}</td><td>${safe(x.assignees)}</td><td>${x.acceptedCount}/${x.assignmentCount}</td></tr>`).join("")}</tbody></table>`:'<div class="analytics-empty">Задач по выбранным условиям нет.</div>';
+}
+function renderStatusChart(summary){
+  $("analytics-status-chart").classList.remove("charts-visible");
+  const items=[
+    {label:"Завершено",value:Number(summary.completedTasks)||0,color:"#26966a"},
+    {label:"В работе",value:Number(summary.activeTasks)||0,color:"#4388c5"},
+    {label:"На проверке",value:Number(summary.reviewTasks)||0,color:"#d99a32"},
+    {label:"Просрочено",value:Number(summary.overdueTasks)||0,color:"#d45b57"}
+  ];
+  const total=Number(summary.tasks)||items.reduce((sum,item)=>sum+item.value,0);
+  const circumference=2*Math.PI*42;
+  let offset=0;
+  const circles=items.map(item=>{
+    const length=total>0?circumference*item.value/total:0;
+    const circle=`<circle class="donut-segment" cx="50" cy="50" r="42" stroke="${item.color}" style="--dash:${length.toFixed(2)};--offset:${(-offset).toFixed(2)}" />`;
+    offset+=length;return circle;
+  }).join("");
+  const legend=items.map(item=>`<div class="status-legend-item"><i style="--legend-color:${item.color}"></i><span>${item.label}</span><strong>${item.value}</strong></div>`).join("");
+  $("analytics-status-chart").innerHTML=total?`<div class="status-chart-layout"><div class="donut-wrap"><svg class="status-donut" viewBox="0 0 100 100" role="img" aria-label="Распределение ${total} задач по статусам"><circle class="donut-track" cx="50" cy="50" r="42" />${circles}</svg><div class="donut-center"><strong>${total}</strong><span>задач</span></div></div><div class="status-legend">${legend}</div></div>`:'<div class="analytics-empty">Нет задач за выбранный период.</div>';
+  requestAnimationFrame(()=>$("analytics-status-chart").classList.add("charts-visible"));
+}
+function renderPerformanceChart(people){
+  const rows=[...people].sort((a,b)=>(Number(b.completionRate)||0)-(Number(a.completionRate)||0)).slice(0,8);
+  $("analytics-performance-chart").classList.remove("charts-visible");
+  $("analytics-performance-chart").innerHTML=rows.length?rows.map(person=>{
+    const rate=Math.max(0,Math.min(100,Number(person.completionRate)||0));
+    return `<div class="performance-row"><div class="performance-label"><strong>${safe(person.name)}</strong><span>${rate}% · ${person.accepted}/${person.assignments}</span></div><div class="performance-track"><div class="performance-fill" data-width="${rate}"></div></div></div>`;
+  }).join(""):'<div class="analytics-empty">Нет поручений по выбранным условиям.</div>';
+  requestAnimationFrame(()=>{
+    $("analytics-performance-chart").classList.add("charts-visible");
+    $("analytics-performance-chart").querySelectorAll(".performance-fill[data-width]").forEach(bar=>{bar.style.width=`${bar.dataset.width}%`;});
+  });
+}
+
+async function exportPdf(){
+  const button=$("analytics-pdf"),printWindow=window.open("about:blank","_blank");
+  if(!printWindow){alert("Разрешите всплывающие окна для формирования PDF.");return;}
+  button.disabled=true;
+  printWindow.document.write("<title>Формирование отчёта…</title><p style='font:16px Arial;padding:30px'>Формирование отчёта…</p>");
+  try{
+    const report=await api(`/api/analytics?${analyticsQuery().toString()}`);
+    const s=report.summary||{},people=report.assignees||[],tasks=report.taskRows||[];
+    const esc=value=>safe(value);
+    const kpis=[["Всего задач",s.tasks],["Завершено",s.completedTasks],["В работе",s.activeTasks],["На проверке",s.reviewTasks],["Просрочено",s.overdueTasks],["Поручений",s.assignments],["Принято поручений",s.acceptedAssignments],["Возвраты",s.returns]];
+    const kpiHtml=kpis.map(([label,value])=>`<div class="kpi"><span>${esc(label)}</span><b>${Number(value)||0}</b></div>`).join("");
+    const statusRows=[["Завершено",s.completedTasks],["В работе",s.activeTasks],["На проверке",s.reviewTasks],["Просрочено",s.overdueTasks]];
+    const statusHtml=statusRows.map(([label,value])=>`<tr><td>${label}</td><td>${Number(value)||0}</td></tr>`).join("");
+    const peopleHtml=people.map(x=>`<tr><td>${esc(x.name)}</td><td>${x.assignments}</td><td>${x.accepted}</td><td>${x.onReview}</td><td>${x.overdue}</td><td>${x.completionRate}%</td></tr>`).join("");
+    const taskHtml=tasks.map(x=>`<tr><td>${x.no}</td><td>${esc(x.title)}</td><td>${esc(date(x.created))}</td><td>${esc(date(x.due))}</td><td>${esc(x.status)}</td><td>${esc(x.assignees)}</td><td>${x.acceptedCount}/${x.assignmentCount}</td></tr>`).join("");
+    const monthlyHtml=(report.monthly||[]).map(x=>`<tr><td>${esc(x.month)}</td><td>${x.created}</td><td>${x.completed}</td></tr>`).join("");
+    const documentHtml=`<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Отчёт TaskRegistry</title><style>
+      @page{size:A4 landscape;margin:12mm}*{box-sizing:border-box}body{font:10pt Arial,sans-serif;color:#243247;margin:0}
+      h1{font-size:21pt;margin:0 0 5px;color:#18324b}h2{font-size:13pt;margin:18px 0 8px;color:#18324b}
+      .sub{color:#637386;margin-bottom:16px}.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0}
+      .kpi{border:1px solid #dce3ea;border-radius:7px;padding:10px}.kpi span{display:block;color:#637386;font-size:9pt}.kpi b{display:block;font-size:20pt;margin-top:5px}
+      table{border-collapse:collapse;width:100%;font-size:8.5pt;margin:5px 0 14px}th,td{border:1px solid #dce3ea;padding:6px;text-align:left;vertical-align:top}
+      th{background:#edf2f6;color:#18324b}.two{display:grid;grid-template-columns:1fr 1fr;gap:18px}.note{font-size:8pt;color:#637386;margin-top:12px}
+      .actions{position:sticky;top:0;background:#fff;padding:10px 0;border-bottom:1px solid #ddd;margin-bottom:15px}
+      button{padding:9px 16px;border:0;border-radius:5px;background:#18324b;color:#fff;cursor:pointer}
+      @media print{.actions{display:none}body{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+    </style></head><body><div class="actions"><button onclick="window.print()">Печать / Сохранить как PDF</button> <span>В диалоге печати выберите «Сохранить как PDF»</span></div>
+      <h1>Отчёт по задачам службы охраны труда</h1><div class="sub">Период с ${esc(date(report.from))} по ${esc(date(report.to))} · Сформировано ${new Date().toLocaleString("ru-RU")}</div>
+      <div class="kpis">${kpiHtml}</div><div class="two"><section><h2>Распределение задач</h2><table><thead><tr><th>Статус</th><th>Количество</th></tr></thead><tbody>${statusHtml}</tbody></table>
+      <h2>Динамика по месяцам</h2><table><thead><tr><th>Месяц</th><th>Создано</th><th>Завершено</th></tr></thead><tbody>${monthlyHtml}</tbody></table></section>
+      <section><h2>Состояние поручений по исполнителям</h2><table><thead><tr><th>Исполнитель</th><th>Поручений</th><th>Принято</th><th>На проверке</th><th>Просрочено</th><th>Выполнение</th></tr></thead><tbody>${peopleHtml}</tbody></table>
+      <p class="note">Среднее время выполнения: ${s.averageDays==null?"—":`${s.averageDays} дн.`}. Возвраты на доработку: ${s.returns||0}.</p></section></div>
+      <h2>Состав отчёта</h2><table><thead><tr><th>№</th><th>Задача</th><th>Создана</th><th>Срок</th><th>Статус</th><th>Исполнители</th><th>Принято</th></tr></thead><tbody>${taskHtml}</tbody></table>
+      <div class="note">Задачи и поручения учитываются по правилам аналитики TaskRegistry. Статусы отражают состояние на момент формирования отчёта.</div></body></html>`;
+    printWindow.document.open();printWindow.document.write(documentHtml);printWindow.document.close();
+    printWindow.focus();
+  }catch(error){printWindow.close();alert(error.message);}
+  finally{button.disabled=false;}
+}
+
+async function exportAnalytics(){
+  const button=$("analytics-export");button.disabled=true;
+  try{
+    const params=analyticsQuery();params.set("user",current);
+    const response=await fetch(`/api/analytics/export?${params.toString()}`);
+    if(!response.ok)throw Error((await response.text())||`Ошибка ${response.status}`);
+    const blob=await response.blob(),url=URL.createObjectURL(blob),link=document.createElement("a");
+    link.href=url;link.download=`TaskRegistry_report_${$("analytics-from").value}_${$("analytics-to").value}.xlsx`;
+    document.body.append(link);link.click();link.remove();URL.revokeObjectURL(url);
+  }catch(error){alert(error.message);}
+  finally{button.disabled=false;}
 }
 function renderTasks(){
   const manager=current==="manager",term=$("search").value.trim().toLocaleLowerCase("ru-RU"),filter=$("filter").value,assignee=$("assignee-filter").value;
@@ -125,7 +274,7 @@ function renderTasks(){
 }
 function renderTask(task){
   const manager=current==="manager",done=isTaskDone(task),review=hasPendingReview(task),overdue=!done&&!review&&taskOverdue(task);
-  const status=done?"Завершена":review?"На проверке у руководителя":overdue?"Есть просрочка":"В работе";
+  const status=done?"Завершена":review?"На проверке":overdue?"Просрочена":"В работе";
   const statusClass=done?"ok":review?"warn":overdue?"danger":"";
   const people=task.assignees.map(login=>{
     const ownDue=(task.dueBy||{})[login]||task.due,isSubmitted=ownSubmitted(task,login),isAccepted=ownAccepted(task,login),isReturned=ownReturned(task,login),pending=pendingFor(task,login),last=latestFor(task,login),late=isOverdue(task,login);

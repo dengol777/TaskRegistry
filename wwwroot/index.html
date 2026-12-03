@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="ru">
 <head>
   <meta charset="utf-8">
@@ -31,7 +31,56 @@
       <div class="today" id="today"></div>
     </section>
 
-    <section id="form" class="panel create-panel" hidden>
+    <nav id="manager-tabs" class="manager-tabs" role="tablist" aria-label="Разделы руководителя" hidden>
+      <button id="tab-registry" class="manager-tab active" type="button" role="tab" aria-selected="true" aria-controls="registry-panel"><span class="tab-icon" aria-hidden="true">▤</span>Реестр задач</button>
+      <button id="tab-analytics" class="manager-tab" type="button" role="tab" aria-selected="false" aria-controls="analytics-panel"><span class="tab-icon" aria-hidden="true">▥</span>Аналитика задач</button>
+    </nav>
+
+    <section id="analytics-panel" class="panel analytics-panel" hidden>
+      <div class="section-heading analytics-heading">
+        <div><div class="eyebrow">ПОКАЗАТЕЛИ И РЕЗУЛЬТАТЫ</div><h2>Аналитика задач</h2><p class="analytics-caption">Отчёт по задачам, созданным в выбранном периоде. Исполнительские поручения учитываются отдельно; статусы показываются на текущий момент.</p></div>
+        <div class="analytics-export-actions">
+          <button id="analytics-pdf" class="button secondary" type="button">↓ PDF</button>
+          <button id="analytics-export" class="button secondary" type="button">↓ Excel</button>
+        </div>
+      </div>
+      <div class="analytics-filters">
+        <label class="filter-label">Период с<input id="analytics-from" type="date"></label>
+        <label class="filter-label">Период по<input id="analytics-to" type="date"></label>
+        <label class="filter-label">Исполнитель<select id="analytics-assignee"><option value="all">Все специалисты</option></select></label>
+        <label class="filter-label">Статус<select id="analytics-status"><option value="all">Все статусы</option><option value="active">В работе</option><option value="review">На проверке</option><option value="overdue">Просрочено</option><option value="done">Завершено</option></select></label>
+        <button id="analytics-refresh" class="button primary" type="button">Сформировать</button>
+      </div>
+      <div id="analytics-error" class="analytics-error" hidden></div>
+      <div id="analytics-content">
+        <div class="analytics-kpis">
+          <div class="analytics-kpi"><span>Задач в отчёте</span><strong id="an-tasks">0</strong></div>
+          <div class="analytics-kpi"><span>Завершено задач</span><strong id="an-done">0</strong></div>
+          <div class="analytics-kpi"><span>В работе</span><strong id="an-active">0</strong></div>
+          <div class="analytics-kpi alert"><span>Просрочено задач</span><strong id="an-overdue">0</strong></div>
+          <div class="analytics-kpi warning"><span>На проверке</span><strong id="an-review">0</strong></div>
+          <div class="analytics-kpi"><span>Поручений исполнителям</span><strong id="an-assignments">0</strong></div>
+          <div class="analytics-kpi"><span>Принято поручений</span><strong id="an-accepted">0</strong></div>
+          <div class="analytics-kpi warning"><span>На проверке (поручения)</span><strong id="an-review-assignments">0</strong></div>
+          <div class="analytics-kpi alert"><span>Просрочено (поручения)</span><strong id="an-overdue-assignments">0</strong></div>
+          <div class="analytics-kpi"><span>Возвраты на доработку</span><strong id="an-returns">0</strong></div>
+          <div class="analytics-kpi"><span>Среднее время выполнения</span><strong id="an-average">—</strong><small>дней от принятия к исполнению до приёмки</small></div>
+        </div>
+        <div class="analytics-visuals">
+          <section class="analytics-block status-chart-block"><div class="analytics-block-heading"><h3>Распределение задач</h3><span class="muted">По текущему статусу</span></div><div id="analytics-status-chart" class="status-chart"></div></section>
+          <section class="analytics-block performance-chart-block"><div class="analytics-block-heading"><h3>Результативность исполнителей</h3><span class="muted">Доля принятых поручений</span></div><div id="analytics-performance-chart" class="performance-chart"></div></section>
+        </div>
+        <div class="analytics-columns">
+          <section class="analytics-block"><div class="analytics-block-heading"><h3>Динамика по месяцам</h3><div class="chart-legend"><span><i class="legend-created"></i>Создано</span><span><i class="legend-completed"></i>Завершено</span></div></div><div id="analytics-monthly" class="monthly-chart"></div></section>
+          <section class="analytics-block"><div class="analytics-block-heading"><h3>Состояние поручений</h3></div><div id="analytics-assignee-table" class="table-scroll"></div></section>
+        </div>
+        <section class="analytics-block analytics-task-block"><div class="analytics-block-heading"><h3>Состав отчёта</h3><span id="analytics-task-count" class="muted"></span></div><div id="analytics-task-table" class="table-scroll"></div></section>
+        <div class="analytics-footnote">Завершённой считается задача, по которой руководитель принял результаты всех назначенных исполнителей. Среднее время считается от подтверждения «Принять к исполнению» до приёмки руководителем; для старых записей без такого события используется дата назначения. В таблице задач срок относится к выбранному исполнителю либо, если исполнитель не выбран, показывает максимальный индивидуальный срок. Возвраты считаются по событиям в выбранном периоде для задач, попавших в отчёт.</div>
+      </div>
+    </section>
+
+    <section id="registry-panel" class="panel registry-panel">
+    <section id="form" class="create-panel" hidden>
       <div class="section-heading"><div><div class="eyebrow">НОВОЕ ПОРУЧЕНИЕ</div><h2>Поставить задачу</h2></div><span class="section-icon" aria-hidden="true">＋</span></div>
       <form id="create" class="create-form">
         <label class="field field-wide">Название задачи<input id="title" placeholder="Например: подготовить отчёт по охране труда" required maxlength="180"></label>
@@ -42,17 +91,17 @@
       </form>
     </section>
 
-    <section class="panel registry-panel">
       <div class="section-heading registry-heading"><div><div class="eyebrow">КОНТРОЛЬ ИСПОЛНЕНИЯ</div><h2 id="registry-title">Задачи</h2></div><div class="registry-actions"><div class="record-count" id="record-count">0 задач</div><button id="show-create" class="button primary" type="button">＋ Создать задачу</button></div></div>
       <div class="stats" id="stats">
         <div class="stat"><span>Всего</span><strong id="stat-total">0</strong></div>
         <div class="stat"><span>В работе</span><strong id="stat-active">0</strong></div>
+        <div class="stat stat-review"><span>На проверке</span><strong id="stat-review">0</strong></div>
         <div class="stat stat-alert"><span>Просрочено</span><strong id="stat-overdue">0</strong></div>
         <div class="stat stat-done"><span>Завершено</span><strong id="stat-done">0</strong></div>
       </div>
       <div class="toolbar">
         <label class="search-box"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Поиск по задачам и исполнителям" autocomplete="off"></label>
-        <label class="filter-label">Показать<select id="filter"><option value="active">Активные</option><option value="review">На проверке у руководителя</option><option value="overdue">Просроченные</option><option value="done">Завершённые</option><option value="all">Все задачи</option></select></label>
+        <label class="filter-label">Показать<select id="filter"><option value="active">Активные</option><option value="review">На проверке</option><option value="overdue">Просроченные</option><option value="done">Завершённые</option><option value="all">Все задачи</option></select></label>
         <label class="filter-label manager-filter" id="assignee-filter-wrap">Исполнитель<select id="assignee-filter"><option value="all">Все специалисты</option></select></label>
       </div>
       <div id="tasks" class="task-list" aria-live="polite"><div class="empty-state">Загрузка задач…</div></div>
@@ -62,7 +111,7 @@
       <summary><span><span class="eyebrow">ТЕХНИЧЕСКИЙ РАЗДЕЛ</span><strong>Тестовый журнал уведомлений</strong></span><span class="muted">Пока без подключения Exchange</span></summary>
       <pre id="mail"></pre>
     </details>
-    <footer>ЗАДАЧИ · демонстрационная версия 0.8</footer>
+    <footer>ЗАДАЧИ · демонстрационная версия 0.11</footer>
   </main>
   <script src="app.js"></script>
 </body>
