@@ -157,6 +157,26 @@ async function init(){
     };
     $("assignee-fields").addEventListener("click",e=>{const remove=e.target.closest(".remove-assignee");if(remove){remove.closest(".assignee-row").remove();refreshAssigneeFields();}});
     refreshAssigneeFields();
+    $("show-from-template").onclick=async()=>{
+      const panel=$("template-quick-panel");
+      if(!panel.hidden){panel.hidden=true;return;}
+      panel.hidden=false;
+      const select=$("quick-template-select");
+      select.innerHTML='<option value="">Загрузка шаблонов…</option>';
+      $("quick-template-apply").disabled=true;
+      try{
+        await loadTemplates();
+        select.innerHTML='<option value="">'+(templates.length?'Выберите шаблон':'Сохранённых шаблонов пока нет')+'</option>'+templates.map(t=>'<option value="'+safe(t.id)+'">'+safe(t.name)+' — '+safe(t.category)+'</option>').join("");
+      }catch(error){select.innerHTML='<option value="">Не удалось загрузить шаблоны</option>';alert(error.message);}
+    };
+    $("quick-template-select").onchange=()=>{$("quick-template-apply").disabled=!$("quick-template-select").value;};
+    $("quick-template-apply").onclick=()=>{
+      const template=templates.find(t=>t.id===$("quick-template-select").value);
+      if(!template)return;
+      $("template-quick-panel").hidden=true;
+      applyTaskTemplate(template);
+    };
+    $("quick-template-close").onclick=()=>$("template-quick-panel").hidden=true;
     $("show-create").onclick=()=>{$("form").hidden=false;$("show-create").hidden=true;$("title").focus();};
     $("cancel-create").onclick=()=>{ $("form").hidden=true;$("show-create").hidden=false; };
 
