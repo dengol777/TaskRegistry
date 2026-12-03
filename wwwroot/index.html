@@ -35,7 +35,34 @@
       <button id="tab-registry" class="manager-tab active" type="button" role="tab" aria-selected="true" aria-controls="registry-panel"><span class="tab-icon" aria-hidden="true">▤</span>Реестр задач</button>
       <button id="tab-analytics" class="manager-tab" type="button" role="tab" aria-selected="false" aria-controls="analytics-panel"><span class="tab-icon" aria-hidden="true">▥</span>Аналитика задач</button>
       <button id="tab-templates" class="manager-tab" type="button" role="tab" aria-selected="false" aria-controls="templates-panel"><span class="tab-icon" aria-hidden="true">▧</span>Шаблоны</button>
+      <button id="tab-calendar" class="manager-tab" type="button" role="tab" aria-selected="false" aria-controls="calendar-panel"><span class="tab-icon" aria-hidden="true">▦</span>Календарь</button>
     </nav>
+
+    <section id="calendar-panel" class="panel calendar-panel" hidden>
+      <div class="section-heading calendar-heading">
+        <div><div class="eyebrow">СРОКИ И ЗАГРУЗКА</div><h2>Календарь задач</h2><p class="analytics-caption">Индивидуальные сроки поручений по каждому исполнителю. Нажмите на задачу, чтобы открыть её в реестре.</p></div>
+      </div>
+      <div class="calendar-filters">
+        <label class="filter-label">Исполнитель<select id="calendar-assignee"><option value="all">Все специалисты</option></select></label>
+        <label class="filter-label">Категория<select id="calendar-category"><option value="all">Все категории</option></select></label>
+        <label class="filter-label">Приоритет<select id="calendar-priority"><option value="all">Все приоритеты</option></select></label>
+      </div>
+      <div id="calendar-summary" class="calendar-summary"></div>
+      <div class="calendar-toolbar">
+        <div class="calendar-month-controls">
+          <button id="calendar-prev" class="button secondary" type="button" aria-label="Предыдущий месяц">‹</button>
+          <h3 id="calendar-month-label"></h3>
+          <button id="calendar-next" class="button secondary" type="button" aria-label="Следующий месяц">›</button>
+        </div>
+        <button id="calendar-today" class="button secondary" type="button">Сегодня</button>
+      </div>
+      <div class="calendar-legend" aria-label="Обозначения статусов">
+        <span><i class="calendar-dot active"></i>В работе</span><span><i class="calendar-dot review"></i>На проверке</span><span><i class="calendar-dot overdue"></i>Просрочено</span><span><i class="calendar-dot done"></i>Выполнено</span>
+      </div>
+      <div class="calendar-weekdays" aria-hidden="true"><span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span>Сб</span><span>Вс</span></div>
+      <div id="calendar-grid" class="calendar-grid" aria-live="polite"></div>
+      <div class="calendar-footnote">Каждое поручение отображается по индивидуальному сроку исполнителя. Если у задачи несколько исполнителей с разными сроками, она появится в календаре на каждой соответствующей дате.</div>
+    </section>
 
     <section id="analytics-panel" class="panel analytics-panel" hidden>
       <div class="section-heading analytics-heading">
