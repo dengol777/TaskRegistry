@@ -9,10 +9,10 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
+    <button id="home-link" class="brand home-link" type="button" aria-label="На главную — реестр задач" title="На главную">
       <img class="brand-logo" src="https://cherles.com/templates/images/logo_whitetext.svg" alt="Череповецлес">
-      <div><div class="brand-name">ЗАДАЧИ</div><div class="brand-caption">Менеджер задач службы охраны труда</div></div>
-    </div>
+      <span><span class="brand-name">ЗАДАЧИ</span><span class="brand-caption">Менеджер задач службы охраны труда</span></span>
+    </button>
     <div class="topbar-actions">
       <div class="notification-wrap">
         <button id="notification-toggle" class="notification-toggle" type="button" aria-label="Уведомления" aria-expanded="false" title="Уведомления">🔔<span id="notification-count" class="notification-count" hidden>0</span></button>
@@ -34,6 +34,7 @@
     <nav id="manager-tabs" class="manager-tabs" role="tablist" aria-label="Разделы руководителя" hidden>
       <button id="tab-registry" class="manager-tab active" type="button" role="tab" aria-selected="true" aria-controls="registry-panel"><span class="tab-icon" aria-hidden="true">▤</span>Реестр задач</button>
       <button id="tab-analytics" class="manager-tab" type="button" role="tab" aria-selected="false" aria-controls="analytics-panel"><span class="tab-icon" aria-hidden="true">▥</span>Аналитика задач</button>
+      <button id="tab-templates" class="manager-tab" type="button" role="tab" aria-selected="false" aria-controls="templates-panel"><span class="tab-icon" aria-hidden="true">▧</span>Шаблоны</button>
     </nav>
 
     <section id="analytics-panel" class="panel analytics-panel" hidden>
@@ -48,6 +49,8 @@
         <label class="filter-label">Период с<input id="analytics-from" type="date"></label>
         <label class="filter-label">Период по<input id="analytics-to" type="date"></label>
         <label class="filter-label">Исполнитель<select id="analytics-assignee"><option value="all">Все специалисты</option></select></label>
+        <label class="filter-label">Категория<select id="analytics-category"><option value="all">Все категории</option></select></label>
+        <label class="filter-label">Приоритет<select id="analytics-priority"><option value="all">Все приоритеты</option></select></label>
         <label class="filter-label">Статус<select id="analytics-status"><option value="all">Все статусы</option><option value="active">В работе</option><option value="review">На проверке</option><option value="overdue">Просрочено</option><option value="done">Завершено</option></select></label>
         <button id="analytics-refresh" class="button primary" type="button">Сформировать</button>
       </div>
@@ -79,19 +82,43 @@
       </div>
     </section>
 
+    <section id="templates-panel" class="panel templates-panel" hidden>
+      <div class="section-heading templates-heading">
+        <div><div class="eyebrow">БЫСТРАЯ ПОСТАНОВКА ПОРУЧЕНИЙ</div><h2>Шаблоны задач</h2><p class="analytics-caption">Сохранённые заготовки для типовых задач. Шаблон не создаёт задачу автоматически — перед постановкой можно проверить и изменить все поля.</p></div>
+        <button id="template-new" class="button primary" type="button">＋ Новый шаблон</button>
+      </div>
+      <form id="template-form" class="template-editor" hidden>
+        <div class="section-heading"><div><div class="eyebrow">НАСТРОЙКА ЗАГОТОВКИ</div><h3 id="template-editor-title">Новый шаблон</h3></div></div>
+        <div class="template-form-grid">
+          <label class="field">Название шаблона<input id="template-name" maxlength="120" required placeholder="Например: Ежеквартальная проверка"></label>
+          <label class="field">Название создаваемой задачи<input id="template-title" maxlength="180" required placeholder="Название поручения"></label>
+          <label class="field field-wide">Описание и ожидаемый результат<textarea id="template-description" rows="3" placeholder="Типовое содержание поручения"></textarea></label>
+          <label class="field">Категория<select id="template-category" required></select></label>
+          <label class="field">Приоритет<select id="template-priority" required></select></label>
+          <label class="field">Типовой срок, дней<input id="template-days" type="number" min="1" max="3650" value="7" required></label>
+          <div class="field field-wide"><span>Исполнители по умолчанию</span><div id="template-assignees" class="template-assignees"></div><span class="field-help">Можно оставить пустым и назначить специалистов при создании задачи.</span></div>
+        </div>
+        <div class="form-actions"><button id="template-save" class="button primary" type="submit">Сохранить шаблон</button><button id="template-cancel" class="button secondary" type="button">Отмена</button></div>
+      </form>
+      <div id="templates-list" class="templates-list"><div class="empty-state">Загрузка шаблонов…</div></div>
+    </section>
+
     <section id="registry-panel" class="panel registry-panel">
     <section id="form" class="create-panel" hidden>
       <div class="section-heading"><div><div class="eyebrow">НОВОЕ ПОРУЧЕНИЕ</div><h2>Поставить задачу</h2></div><span class="section-icon" aria-hidden="true">＋</span></div>
       <form id="create" class="create-form">
         <label class="field field-wide">Название задачи<input id="title" placeholder="Например: подготовить отчёт по охране труда" required maxlength="180"></label>
         <label class="field field-wide">Описание и ожидаемый результат<textarea id="desc" placeholder="Укажите содержание поручения, необходимые действия и результат"></textarea></label>
+        <label class="field">Категория<select id="category" required></select></label>
+        <label class="field">Приоритет<select id="priority" required></select></label>
         <label class="field">Первоначальный срок<input id="due" type="date" required></label>
         <div class="field field-wide"><span>Ответственные специалисты</span><div id="assignee-fields" class="assignee-fields"><div class="assignee-row"><select class="assignee-select" required aria-label="Исполнитель"></select></div></div><div class="assignee-controls"><button id="add-assignee" class="button secondary" type="button">＋ Добавить исполнителя</button><span class="field-help">Можно назначить одного или нескольких специалистов. Каждый исполнитель выбирается в отдельном поле.</span></div></div>
-        <div class="form-actions"><button class="button primary" type="submit">Создать задачу</button><button id="cancel-create" class="button secondary" type="button">Отмена</button><span class="form-note">Срок каждого исполнителя впоследствии можно продлить отдельно.</span></div>
+        <div class="form-actions"><button class="button primary" type="submit">Создать задачу</button><button id="save-as-template" class="button secondary" type="button">Сохранить как шаблон</button><button id="cancel-create" class="button secondary" type="button">Отмена</button><span class="form-note">Срок каждого исполнителя впоследствии можно продлить отдельно.</span></div>
       </form>
     </section>
 
-      <div class="section-heading registry-heading"><div><div class="eyebrow">КОНТРОЛЬ ИСПОЛНЕНИЯ</div><h2 id="registry-title">Задачи</h2></div><div class="registry-actions"><div class="record-count" id="record-count">0 задач</div><button id="show-create" class="button primary" type="button">＋ Создать задачу</button></div></div>
+      <div class="section-heading registry-heading"><div><div class="eyebrow">КОНТРОЛЬ ИСПОЛНЕНИЯ</div><h2 id="registry-title">Задачи</h2></div><div class="registry-actions"><div class="record-count" id="record-count">0 задач</div><button id="show-from-template" class="button secondary" type="button">Из шаблона</button><button id="show-create" class="button primary" type="button">＋ Создать задачу</button></div></div>
+      <div id="template-quick-panel" class="template-quick-panel" hidden><label class="field"><span>Выберите шаблон задачи</span><select id="quick-template-select"><option value="">Выберите шаблон</option></select></label><button id="quick-template-apply" class="button primary" type="button" disabled>Применить</button><button id="quick-template-close" class="button secondary" type="button">Закрыть</button></div>
       <div class="stats" id="stats">
         <div class="stat"><span>Всего</span><strong id="stat-total">0</strong></div>
         <div class="stat"><span>В работе</span><strong id="stat-active">0</strong></div>
@@ -103,6 +130,8 @@
         <label class="search-box"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Поиск по задачам и исполнителям" autocomplete="off"></label>
         <label class="filter-label">Показать<select id="filter"><option value="active">Активные</option><option value="review">На проверке</option><option value="overdue">Просроченные</option><option value="done">Завершённые</option><option value="all">Все задачи</option></select></label>
         <label class="filter-label manager-filter" id="assignee-filter-wrap">Исполнитель<select id="assignee-filter"><option value="all">Все специалисты</option></select></label>
+        <label class="filter-label">Категория<select id="category-filter"><option value="all">Все категории</option></select></label>
+        <label class="filter-label">Приоритет<select id="priority-filter"><option value="all">Все приоритеты</option></select></label>
       </div>
       <div id="tasks" class="task-list" aria-live="polite"><div class="empty-state">Загрузка задач…</div></div>
     </section>

@@ -1,6 +1,67 @@
 ﻿const $=id=>document.getElementById(id);
-let current="manager",users=[],allTasks=[],notificationItems=[],managerTab="registry";
+let current="manager",users=[],allTasks=[],notificationItems=[],templates=[],managerTab="registry",editingTemplateId=null;
 const ruDate=new Intl.DateTimeFormat("ru-RU",{day:"2-digit",month:"long",year:"numeric"});
+const taskCategories=["Организация охраны труда","Обучение и инструктажи","Медицинские осмотры","Средства индивидуальной защиты","Специальная оценка условий труда","Производственный контроль и проверки","Расследование происшествий","Документация и отчётность","Прочее"];
+const taskPriorities=["Низкий","Обычный","Высокий","Критический"];
+const categoryOptions=items=>items.map(x=>`<option value="${safe(x)}">${safe(x)}</option>`).join("");
+function refreshAssigneeFields(){
+  const selects=[...$("assignee-fields").querySelectorAll(".assignee-select")];
+  const selected=selects.map(x=>x.value).filter(Boolean);
+  selects.forEach(select=>{
+    const currentValue=select.value;
+    select.innerHTML='<option value="">Выберите исполнителя</option>'+users.filter(u=>u.role==="specialist").map(u=>'<option value="'+safe(u.login)+'" '+(selected.includes(u.login)&&u.login!==currentValue?"disabled":"")+'>'+safe(u.name)+'</option>').join("");
+    select.value=currentValue;
+  });
+  $("add-assignee").disabled=selects.length>=users.filter(u=>u.role==="specialist").length;
+}
+function setAssigneeValues(values=[]){
+  const selected=[...new Set(values)].filter(login=>users.some(u=>u.login===login&&u.role==="specialist"));
+  const rows=selected.length?selected:[""];
+  $("assignee-fields").innerHTML=rows.map((login,index)=>'<div class="assignee-row"><select class="assignee-select" required aria-label="Исполнитель '+(index+1)+'"></select>'+(index?'<button class="remove-assignee" type="button" aria-label="Удалить исполнителя" title="Удалить поле">×</button>':"")+"</div>").join("");
+  const selects=[...$("assignee-fields").querySelectorAll(".assignee-select")];
+  selects.forEach((select,index)=>{
+    const currentValue=rows[index];
+    select.innerHTML='<option value="">Выберите исполнителя</option>'+users.filter(u=>u.role==="specialist").map(u=>'<option value="'+safe(u.login)+'" '+(selected.includes(u.login)&&u.login!==currentValue?"disabled":"")+'>'+safe(u.name)+'</option>').join("");
+    select.value=currentValue;
+  });
+  refreshAssigneeFields();
+}
+function localIsoDate(value){const d=value instanceof Date?value:new Date(value);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
+function renderTemplateAssignees(selected=[]){
+  $("template-assignees").innerHTML=users.filter(u=>u.role==="specialist").map(u=>'<label class="template-assignee"><input type="checkbox" value="'+safe(u.login)+'" '+(selected.includes(u.login)?"checked":"")+'><span>'+safe(u.name)+'</span></label>').join("");
+}
+function selectedTemplateAssignees(){return [...$("template-assignees").querySelectorAll('input[type="checkbox"]:checked')].map(x=>x.value);}
+function openTemplateEditor(template=null,fromTaskForm=false){
+  editingTemplateId=template?.id||null;
+  const dueValue=$("due").value;let dueDays=template?.dueDays||7;
+  if(fromTaskForm&&dueValue){const today=new Date();today.setHours(0,0,0,0);const due=new Date(dueValue+"T00:00:00");dueDays=Math.max(1,Math.min(3650,Math.ceil((due-today)/86400000)));}
+  $("template-name").value=template?.name||(fromTaskForm?$("title").value.trim():"");
+  $("template-title").value=template?.title||(fromTaskForm?$("title").value:"");
+  $("template-description").value=template?.description||(fromTaskForm?$("desc").value:"");
+  $("template-category").value=template?.category||(fromTaskForm?$("category").value:"Прочее");
+  $("template-priority").value=template?.priority||(fromTaskForm?$("priority").value:"Обычный");
+  $("template-days").value=dueDays;
+  const assignees=template?.assignees||(fromTaskForm?[...$("assignee-fields").querySelectorAll(".assignee-select")].map(x=>x.value).filter(Boolean):[]);
+  renderTemplateAssignees(assignees);
+  $("template-editor-title").textContent=template?"Изменить шаблон":"Новый шаблон";
+  $("template-save").textContent=template?"Сохранить изменения":"Сохранить шаблон";
+  $("template-form").hidden=false;$("template-name").focus();
+}
+async function loadTemplates(){
+  try{
+    templates=await api("/api/templates");
+    $("templates-list").innerHTML=templates.length?templates.map(t=>{
+      const assigned=(t.assignees||[]).map(name).join(", ");
+      return '<article class="template-card" data-template-id="'+t.id+'"><h3>'+safe(t.name)+'</h3><div class="template-card-description"><strong>'+safe(t.title)+'</strong>'+(t.description?"\n"+safe(t.description):"")+'</div><div class="template-card-meta"><span>'+safe(t.category)+'</span><span>'+safe(t.priority)+' приоритет</span><span>'+t.dueDays+' дн.</span></div><div class="template-card-assignees">'+(assigned?"Исполнители по умолчанию: "+safe(assigned):"Исполнители не заданы")+'</div><div class="template-card-actions"><button class="button primary" type="button" data-template-action="use" data-id="'+t.id+'">＋ Создать задачу</button><button class="button secondary" type="button" data-template-action="edit" data-id="'+t.id+'">Изменить</button><button class="button reject" type="button" data-template-action="delete" data-id="'+t.id+'">Удалить</button></div></article>';
+    }).join(""):'<div class="empty-state">Шаблонов пока нет. Создайте первый шаблон или сохраните заполненную форму задачи.</div>';
+  }catch(error){$("templates-list").innerHTML='<div class="empty-state">Не удалось загрузить шаблоны: '+safe(error.message)+'</div>';}
+}
+function applyTaskTemplate(template){
+  managerTab="registry";applyManagerTab();$("form").hidden=false;$("show-create").hidden=true;
+  $("title").value=template.title||"";$("desc").value=template.description||"";$("category").value=template.category||"Прочее";$("priority").value=template.priority||"Обычный";
+  const due=new Date();due.setHours(0,0,0,0);due.setDate(due.getDate()+Math.max(1,Number(template.dueDays)||7));$("due").value=localIsoDate(due);
+  setAssigneeValues(template.assignees||[]);$("title").focus();
+}
 function api(url,opts={}){
   const isForm=opts.body instanceof FormData;
   const headers={...(isForm?{}:{"Content-Type":"application/json"}),...(opts.headers||{})};
@@ -29,6 +90,19 @@ async function init(){
     $("user").innerHTML=users.map(u=>`<option value="${safe(u.login)}">${safe(u.name)}</option>`).join("");
     $("user").value=current;
     $("user").onchange=()=>{current=$("user").value;managerTab="registry";$("notification-panel").hidden=true;$("notification-toggle").setAttribute("aria-expanded","false");draw();};
+    $("home-link").onclick=()=>{
+      managerTab="registry";
+      $("form").hidden=true;
+      $("show-create").hidden=current!=="manager";
+      $("template-quick-panel").hidden=true;
+      $("template-form").hidden=true;
+      editingTemplateId=null;
+      $("notification-panel").hidden=true;
+      $("notification-toggle").setAttribute("aria-expanded","false");
+      applyManagerTab();
+      window.scrollTo({top:0,behavior:"smooth"});
+    };
+
     $("notification-toggle").onclick=async()=>{
       const opening=$("notification-panel").hidden;
       $("notification-panel").hidden=!opening;
@@ -52,6 +126,14 @@ async function init(){
     const specialistOptions=users.filter(u=>u.role==="specialist").map(u=>`<option value="${safe(u.login)}">${safe(u.name)}</option>`).join("");
     $("assignee-filter").innerHTML='<option value="all">Все специалисты</option>'+specialistOptions;
     $("analytics-assignee").innerHTML='<option value="all">Все специалисты</option>'+specialistOptions;
+    $("category").innerHTML=categoryOptions(taskCategories);
+    $("priority").innerHTML=categoryOptions(taskPriorities);
+    ["category-filter","analytics-category"].forEach(id=>$(id).innerHTML='<option value="all">Все категории</option>'+categoryOptions(taskCategories));
+    ["priority-filter","analytics-priority"].forEach(id=>$(id).innerHTML='<option value="all">Все приоритеты</option>'+categoryOptions(taskPriorities));
+    $("priority").value="Обычный";
+    $("template-category").innerHTML=categoryOptions(taskCategories);
+    $("template-priority").innerHTML=categoryOptions(taskPriorities);
+    renderTemplateAssignees();
     const now=new Date(),monthStart=new Date(now.getFullYear(),now.getMonth(),1);
     const isoLocal=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
     $("analytics-from").value=isoLocal(monthStart);$("analytics-to").value=isoLocal(now);
@@ -60,16 +142,26 @@ async function init(){
     $("analytics-pdf").onclick=exportPdf;
     $("tab-registry").onclick=()=>setManagerTab("registry");
     $("tab-analytics").onclick=()=>setManagerTab("analytics");
-    function refreshAssigneeFields(){
-      const selects=[...$("assignee-fields").querySelectorAll(".assignee-select")];
-      const selected=selects.map(x=>x.value).filter(Boolean);
-      selects.forEach(select=>{
-        const currentValue=select.value;
-        select.innerHTML='<option value="">Выберите исполнителя</option>'+users.filter(u=>u.role==="specialist").map(u=>`<option value="${safe(u.login)}" ${selected.includes(u.login)&&u.login!==currentValue?"disabled":""}>${safe(u.name)}</option>`).join("");
-        select.value=currentValue;
-      });
-      $("add-assignee").disabled=selects.length>=users.filter(u=>u.role==="specialist").length;
-    }
+    $("tab-templates").onclick=()=>setManagerTab("templates");
+    $("template-new").onclick=()=>openTemplateEditor();
+    $("template-cancel").onclick=()=>{$("template-form").hidden=true;editingTemplateId=null;};
+    $("save-as-template").onclick=()=>{openTemplateEditor(null,true);setManagerTab("templates");};
+    $("template-form").onsubmit=async e=>{
+      e.preventDefault();const button=$("template-save");button.disabled=true;
+      const payload={name:$("template-name").value.trim(),title:$("template-title").value.trim(),description:$("template-description").value,category:$("template-category").value,priority:$("template-priority").value,dueDays:Number($("template-days").value),assignees:selectedTemplateAssignees()};
+      try{const url=editingTemplateId?"/api/templates/"+editingTemplateId:"/api/templates";await api(url,{method:editingTemplateId?"PUT":"POST",body:JSON.stringify(payload)});$("template-form").hidden=true;editingTemplateId=null;await loadTemplates();}
+      catch(error){alert(error.message);}finally{button.disabled=false;}
+    };
+    $("templates-list").addEventListener("click",async e=>{
+      const button=e.target.closest("button[data-template-action]");if(!button)return;
+      const template=templates.find(x=>x.id===button.dataset.id);if(!template)return;
+      const action=button.dataset.templateAction;
+      if(action==="use"){applyTaskTemplate(template);return;}
+      if(action==="edit"){openTemplateEditor(template);return;}
+      if(action==="delete"&&confirm("Удалить шаблон «"+template.name+"»? Созданные ранее задачи не изменятся.")){
+        button.disabled=true;try{await api("/api/templates/"+template.id,{method:"DELETE"});await loadTemplates();}catch(error){alert(error.message);button.disabled=false;}
+      }
+    });
     $("assignee-fields").addEventListener("change",refreshAssigneeFields);
     $("add-assignee").onclick=()=>{
       const row=document.createElement("div");row.className="assignee-row";
@@ -78,12 +170,32 @@ async function init(){
     };
     $("assignee-fields").addEventListener("click",e=>{const remove=e.target.closest(".remove-assignee");if(remove){remove.closest(".assignee-row").remove();refreshAssigneeFields();}});
     refreshAssigneeFields();
+    $("show-from-template").onclick=async()=>{
+      const panel=$("template-quick-panel");
+      if(!panel.hidden){panel.hidden=true;return;}
+      panel.hidden=false;
+      const select=$("quick-template-select");
+      select.innerHTML='<option value="">Загрузка шаблонов…</option>';
+      $("quick-template-apply").disabled=true;
+      try{
+        await loadTemplates();
+        select.innerHTML='<option value="">'+(templates.length?'Выберите шаблон':'Сохранённых шаблонов пока нет')+'</option>'+templates.map(t=>'<option value="'+safe(t.id)+'">'+safe(t.name)+' — '+safe(t.category)+'</option>').join("");
+      }catch(error){select.innerHTML='<option value="">Не удалось загрузить шаблоны</option>';alert(error.message);}
+    };
+    $("quick-template-select").onchange=()=>{$("quick-template-apply").disabled=!$("quick-template-select").value;};
+    $("quick-template-apply").onclick=()=>{
+      const template=templates.find(t=>t.id===$("quick-template-select").value);
+      if(!template)return;
+      $("template-quick-panel").hidden=true;
+      applyTaskTemplate(template);
+    };
+    $("quick-template-close").onclick=()=>$("template-quick-panel").hidden=true;
     $("show-create").onclick=()=>{$("form").hidden=false;$("show-create").hidden=true;$("title").focus();};
     $("cancel-create").onclick=()=>{ $("form").hidden=true;$("show-create").hidden=false; };
 
     $("today").textContent=ruDate.format(new Date());
-    $("create").onsubmit=async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{await api("/api/tasks",{method:"POST",body:JSON.stringify({title:$("title").value,description:$("desc").value,due:$("due").value,assignees:[...$("assignee-fields").querySelectorAll(".assignee-select")].map(o=>o.value).filter(Boolean)})});e.target.reset();$("assignee-fields").innerHTML='<div class="assignee-row"><select class="assignee-select" required aria-label="Исполнитель"></select></div>';refreshAssigneeFields();$("form").hidden=true;$("show-create").hidden=false;$("filter").value="active";await draw();}catch(error){alert(error.message);}finally{button.disabled=false;}};
-    ["search","filter","assignee-filter"].forEach(id=>$(id).addEventListener(id==="search"?"input":"change",renderTasks));
+    $("create").onsubmit=async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{await api("/api/tasks",{method:"POST",body:JSON.stringify({title:$("title").value,description:$("desc").value,due:$("due").value,category:$("category").value,priority:$("priority").value,assignees:[...$("assignee-fields").querySelectorAll(".assignee-select")].map(o=>o.value).filter(Boolean)})});e.target.reset();$("category").value="Прочее";$("priority").value="Обычный";setAssigneeValues([]);$("form").hidden=true;$("show-create").hidden=false;$("filter").value="active";await draw();}catch(error){alert(error.message);}finally{button.disabled=false;}};
+    ["search","filter","assignee-filter","category-filter","priority-filter"].forEach(id=>$(id).addEventListener(id==="search"?"input":"change",renderTasks));
     await draw();
   }catch(error){$("tasks").innerHTML=`<div class="empty-state">Не удалось загрузить приложение: ${safe(error.message)}</div>`;}
 }
@@ -112,6 +224,7 @@ async function draw(){
     applyManagerTab();
     updateStats(allTasks);renderTasks();
     if(manager&&managerTab==="analytics")await loadAnalytics();
+    if(manager&&managerTab==="templates")await loadTemplates();
     await refreshNotifications();
     if(manager)$("mail").textContent=await(await fetch("/api/mail")).text();
   }catch(error){$("tasks").innerHTML=`<div class="empty-state">Ошибка загрузки: ${safe(error.message)}</div>`;}
@@ -119,24 +232,21 @@ async function draw(){
 function applyManagerTab(){
   const manager=current==="manager";
   const analytics=manager&&managerTab==="analytics";
-  $("registry-panel").hidden=analytics;
-  $("analytics-panel").hidden=!analytics;
-  $("tab-registry").classList.toggle("active",!analytics);
-  $("tab-analytics").classList.toggle("active",analytics);
-  $("tab-registry").setAttribute("aria-selected",String(!analytics));
-  $("tab-analytics").setAttribute("aria-selected",String(analytics));
+  const templatesTab=manager&&managerTab==="templates";
+  $("registry-panel").hidden=analytics||templatesTab;$("analytics-panel").hidden=!analytics;$("templates-panel").hidden=!templatesTab;
+  $("tab-registry").classList.toggle("active",!analytics&&!templatesTab);$("tab-analytics").classList.toggle("active",analytics);$("tab-templates").classList.toggle("active",templatesTab);
+  $("tab-registry").setAttribute("aria-selected",String(!analytics&&!templatesTab));$("tab-analytics").setAttribute("aria-selected",String(analytics));$("tab-templates").setAttribute("aria-selected",String(templatesTab));
 }
 function setManagerTab(tab){
   if(current!=="manager")return;
-  managerTab=tab==="analytics"?"analytics":"registry";
-  applyManagerTab();
-  if(managerTab==="analytics")loadAnalytics();
+  managerTab=["analytics","templates"].includes(tab)?tab:"registry";applyManagerTab();
+  if(managerTab==="analytics")loadAnalytics();if(managerTab==="templates")loadTemplates();
 }
 function analyticsQuery(){
   const from=$("analytics-from").value,to=$("analytics-to").value;
   if(!from||!to)throw Error("Укажите начало и окончание периода.");
   if(from>to)throw Error("Начало периода не может быть позже его окончания.");
-  const params=new URLSearchParams({from,to,assignee:$("analytics-assignee").value,status:$("analytics-status").value});
+  const params=new URLSearchParams({from,to,assignee:$("analytics-assignee").value,status:$("analytics-status").value,category:$("analytics-category").value,priority:$("analytics-priority").value});
   return params;
 }
 async function loadAnalytics(){
@@ -164,7 +274,7 @@ function renderAnalytics(report){
   $("analytics-assignee-table").innerHTML=people.length?`<table class="analytics-table"><thead><tr><th>Исполнитель</th><th>Поручений</th><th>Принято</th><th>На проверке</th><th>Просрочено</th><th>Возвраты</th><th>Выполнение</th><th>Среднее время</th></tr></thead><tbody>${people.map(x=>`<tr><td>${safe(x.name)}</td><td>${x.assignments}</td><td>${x.accepted}</td><td>${x.onReview}</td><td>${x.overdue}</td><td>${x.returns}</td><td><span class="rate-cell">${x.completionRate}%</span></td><td>${x.averageDays==null?"—":`${x.averageDays} дн.`}</td></tr>`).join("")}</tbody></table>`:'<div class="analytics-empty">Нет поручений по выбранным условиям.</div>';
   const taskRows=report.taskRows||[];
   $("analytics-task-count").textContent=`${taskRows.length} задач`;
-  $("analytics-task-table").innerHTML=taskRows.length?`<table class="analytics-table task-report-table"><thead><tr><th>№</th><th>Задача</th><th>Создана</th><th>Срок*</th><th>Статус</th><th>Исполнители</th><th>Принято</th></tr></thead><tbody>${taskRows.map(x=>`<tr><td>${x.no}</td><td>${safe(x.title)}</td><td>${date(x.created)}</td><td>${date(x.due)}</td><td>${safe(x.status)}</td><td>${safe(x.assignees)}</td><td>${x.acceptedCount}/${x.assignmentCount}</td></tr>`).join("")}</tbody></table>`:'<div class="analytics-empty">Задач по выбранным условиям нет.</div>';
+  $("analytics-task-table").innerHTML=taskRows.length?`<table class="analytics-table task-report-table"><thead><tr><th>№</th><th>Задача</th><th>Категория</th><th>Приоритет</th><th>Создана</th><th>Срок*</th><th>Статус</th><th>Исполнители</th><th>Принято</th></tr></thead><tbody>${taskRows.map(x=>`<tr><td>${x.no}</td><td>${safe(x.title)}</td><td>${safe(x.category)}</td><td>${safe(x.priority)}</td><td>${date(x.created)}</td><td>${date(x.due)}</td><td>${safe(x.status)}</td><td>${safe(x.assignees)}</td><td>${x.acceptedCount}/${x.assignmentCount}</td></tr>`).join("")}</tbody></table>`:'<div class="analytics-empty">Задач по выбранным условиям нет.</div>';
 }
 function renderStatusChart(summary){
   $("analytics-status-chart").classList.remove("charts-visible");
@@ -213,7 +323,7 @@ async function exportPdf(){
     const statusRows=[["Завершено",s.completedTasks],["В работе",s.activeTasks],["На проверке",s.reviewTasks],["Просрочено",s.overdueTasks]];
     const statusHtml=statusRows.map(([label,value])=>`<tr><td>${label}</td><td>${Number(value)||0}</td></tr>`).join("");
     const peopleHtml=people.map(x=>`<tr><td>${esc(x.name)}</td><td>${x.assignments}</td><td>${x.accepted}</td><td>${x.onReview}</td><td>${x.overdue}</td><td>${x.completionRate}%</td></tr>`).join("");
-    const taskHtml=tasks.map(x=>`<tr><td>${x.no}</td><td>${esc(x.title)}</td><td>${esc(date(x.created))}</td><td>${esc(date(x.due))}</td><td>${esc(x.status)}</td><td>${esc(x.assignees)}</td><td>${x.acceptedCount}/${x.assignmentCount}</td></tr>`).join("");
+    const taskHtml=tasks.map(x=>`<tr><td>${x.no}</td><td>${esc(x.title)}</td><td>${esc(x.category)}</td><td>${esc(x.priority)}</td><td>${esc(date(x.created))}</td><td>${esc(date(x.due))}</td><td>${esc(x.status)}</td><td>${esc(x.assignees)}</td><td>${x.acceptedCount}/${x.assignmentCount}</td></tr>`).join("");
     const monthlyHtml=(report.monthly||[]).map(x=>`<tr><td>${esc(x.month)}</td><td>${x.created}</td><td>${x.completed}</td></tr>`).join("");
     const documentHtml=`<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Отчёт TaskRegistry</title><style>
       @page{size:A4 landscape;margin:12mm}*{box-sizing:border-box}body{font:10pt Arial,sans-serif;color:#243247;margin:0}
@@ -231,7 +341,7 @@ async function exportPdf(){
       <h2>Динамика по месяцам</h2><table><thead><tr><th>Месяц</th><th>Создано</th><th>Завершено</th></tr></thead><tbody>${monthlyHtml}</tbody></table></section>
       <section><h2>Состояние поручений по исполнителям</h2><table><thead><tr><th>Исполнитель</th><th>Поручений</th><th>Принято</th><th>На проверке</th><th>Просрочено</th><th>Выполнение</th></tr></thead><tbody>${peopleHtml}</tbody></table>
       <p class="note">Среднее время выполнения: ${s.averageDays==null?"—":`${s.averageDays} дн.`}. Возвраты на доработку: ${s.returns||0}.</p></section></div>
-      <h2>Состав отчёта</h2><table><thead><tr><th>№</th><th>Задача</th><th>Создана</th><th>Срок</th><th>Статус</th><th>Исполнители</th><th>Принято</th></tr></thead><tbody>${taskHtml}</tbody></table>
+      <h2>Состав отчёта</h2><table><thead><tr><th>№</th><th>Задача</th><th>Категория</th><th>Приоритет</th><th>Создана</th><th>Срок</th><th>Статус</th><th>Исполнители</th><th>Принято</th></tr></thead><tbody>${taskHtml}</tbody></table>
       <div class="note">Задачи и поручения учитываются по правилам аналитики TaskRegistry. Статусы отражают состояние на момент формирования отчёта.</div></body></html>`;
     printWindow.document.open();printWindow.document.write(documentHtml);printWindow.document.close();
     printWindow.focus();
@@ -252,7 +362,7 @@ async function exportAnalytics(){
   finally{button.disabled=false;}
 }
 function renderTasks(){
-  const manager=current==="manager",term=$("search").value.trim().toLocaleLowerCase("ru-RU"),filter=$("filter").value,assignee=$("assignee-filter").value;
+  const manager=current==="manager",term=$("search").value.trim().toLocaleLowerCase("ru-RU"),filter=$("filter").value,assignee=$("assignee-filter").value,category=$("category-filter").value,priority=$("priority-filter").value;
   let tasks=allTasks.filter(task=>{
     const done=isTaskDone(task),review=hasPendingReview(task),overdue=!done&&!review&&taskOverdue(task);
     if(filter==="active"&&(done||review))return false;
@@ -266,6 +376,8 @@ function renderTasks(){
     }
     if(filter==="done"&&!done)return false;if(filter==="overdue"&&!overdue)return false;
     if(manager&&assignee!=="all"&&!task.assignees.includes(assignee))return false;
+    if(category!=="all"&&(task.category||"Прочее")!==category)return false;
+    if(priority!=="all"&&(task.priority||"Обычный")!==priority)return false;
     if(term){const hay=[task.title,task.description,...(manager?task.assignees.map(name):[])].join(" ").toLocaleLowerCase("ru-RU");if(!hay.includes(term))return false;}
     return true;
   });
@@ -301,7 +413,8 @@ function renderTask(task){
     html+="</div>";return html;
   }).join("");
   const overdueClass=overdue?"overdue-task":done?"completed-task":"";
-  return `<article data-task-id="${task.id}" class="task ${overdueClass}"><div class="task-top"><div><h3><span class="task-number">№${task.no}</span>${safe(task.title)}</h3></div><span class="task-status ${statusClass}">${status}</span></div>${task.description?`<p class="task-description">${safe(task.description)}</p>`:""}<div class="people-title">${manager?"Исполнители и контроль результатов":"Мой срок и состояние выполнения"}</div><div class="people-grid">${people}</div><div class="task-footer"><button class="button secondary history-toggle" type="button" data-action="history" data-id="${task.id}" aria-expanded="false">История задачи</button><span class="muted">Создана: ${date(task.created)}</span></div><div class="history-panel" id="history-${task.id}" hidden></div></article>`;
+  const tags=`<div class="task-tags"><span class="task-tag category-tag">${safe(task.category||"Прочее")}</span><span class="task-tag priority-${({ "Низкий":"low","Обычный":"normal","Высокий":"high","Критический":"critical" })[task.priority||"Обычный"]}">${safe(task.priority||"Обычный")} приоритет</span></div>`;
+  return `<article data-task-id="${task.id}" class="task ${overdueClass}"><div class="task-top"><div><h3><span class="task-number">№${task.no}</span>${safe(task.title)}</h3>${tags}</div><span class="task-status ${statusClass}">${status}</span></div>${task.description?`<p class="task-description">${safe(task.description)}</p>`:""}<div class="people-title">${manager?"Исполнители и контроль результатов":"Мой срок и состояние выполнения"}</div><div class="people-grid">${people}</div><div class="task-footer"><button class="button secondary history-toggle" type="button" data-action="history" data-id="${task.id}" aria-expanded="false">История задачи</button><span class="muted">Создана: ${date(task.created)}</span></div><div class="history-panel" id="history-${task.id}" hidden></div></article>`;
 }
 $("tasks").addEventListener("click",async e=>{
   const button=e.target.closest("button[data-action]");if(!button)return;
