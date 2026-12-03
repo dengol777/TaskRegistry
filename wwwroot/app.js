@@ -1,5 +1,5 @@
 const $=id=>document.getElementById(id);
-let current="manager",users=[],allTasks=[];
+let current="manager",users=[],allTasks=[],notificationItems=[];
 const ruDate=new Intl.DateTimeFormat("ru-RU",{day:"2-digit",month:"long",year:"numeric"});
 function api(url,opts={}){
   const isForm=opts.body instanceof FormData;
@@ -28,7 +28,26 @@ async function init(){
     users=await(await fetch("/api/users")).json();
     $("user").innerHTML=users.map(u=>`<option value="${safe(u.login)}">${safe(u.name)}</option>`).join("");
     $("user").value=current;
-    $("user").onchange=()=>{current=$("user").value;draw();};
+    $("user").onchange=()=>{current=$("user").value;$("notification-panel").hidden=true;$("notification-toggle").setAttribute("aria-expanded","false");draw();};
+    $("notification-toggle").onclick=async()=>{
+      const opening=$("notification-panel").hidden;
+      $("notification-panel").hidden=!opening;
+      $("notification-toggle").setAttribute("aria-expanded",String(opening));
+      if(opening)await refreshNotifications();
+    };
+    $("mark-all-read").onclick=async()=>{try{await api("/api/notifications/read-all",{method:"POST"});await refreshNotifications();}catch(error){alert(error.message);}};
+    $("notification-list").addEventListener("click",async e=>{
+      const item=e.target.closest("button[data-notification-id]");if(!item)return;
+      const notification=notificationItems.find(x=>x.id===item.dataset.notificationId);if(!notification)return;
+      try{
+        if(!notification.read)await api(`/api/notifications/${notification.id}/read`,{method:"POST"});
+        $("notification-panel").hidden=true;$("notification-toggle").setAttribute("aria-expanded","false");
+        $("search").value="";$("filter").value="all";if(current==="manager")$("assignee-filter").value="all";
+        await draw();
+        document.querySelector(`[data-task-id="${notification.taskId}"]`)?.scrollIntoView({behavior:"smooth",block:"center"});
+        const target=document.querySelector(`[data-task-id="${notification.taskId}"]`);if(target){target.classList.add("notification-target");setTimeout(()=>target.classList.remove("notification-target"),1800);}
+      }catch(error){alert(error.message);}
+    });
     const specialistOptions=users.filter(u=>u.role==="specialist").map(u=>`<option value="${safe(u.login)}">${safe(u.name)}</option>`).join("");
     $("assignee-filter").innerHTML='<option value="all">Все специалисты</option>'+specialistOptions;
     function refreshAssigneeFields(){
@@ -58,6 +77,14 @@ async function init(){
     await draw();
   }catch(error){$("tasks").innerHTML=`<div class="empty-state">Не удалось загрузить приложение: ${safe(error.message)}</div>`;}
 }
+async function refreshNotifications(){
+  try{
+    const result=await api("/api/notifications");notificationItems=result.items||[];
+    const count=result.unread||0;$("notification-count").textContent=count>99?"99+":String(count);$("notification-count").hidden=count===0;
+    $("mark-all-read").disabled=count===0;
+    $("notification-list").innerHTML=notificationItems.length?notificationItems.map(item=>`<button type="button" class="notification-item ${item.read?"":"unread"}" data-notification-id="${item.id}"><span class="notification-item-top"><strong>${safe(item.title)}</strong><span>${new Date(item.created).toLocaleString("ru-RU")}</span></span><span class="notification-message">${safe(item.message)}</span><span class="notification-task">Открыть задачу №${item.taskNo}</span></button>`).join(""):'<div class="notification-empty">Новых уведомлений нет.</div>';
+  }catch(error){$("notification-list").innerHTML=`<div class="notification-empty">Не удалось загрузить уведомления: ${safe(error.message)}</div>`;}
+}
 async function draw(){
   try{
     allTasks=await api("/api/tasks");
@@ -71,6 +98,7 @@ async function draw(){
     $("search").placeholder=manager?"Поиск по задачам и исполнителям":"Поиск по моим задачам";
     $("mail-panel").hidden=!manager;
     updateStats(allTasks);renderTasks();
+    await refreshNotifications();
     if(manager)$("mail").textContent=await(await fetch("/api/mail")).text();
   }catch(error){$("tasks").innerHTML=`<div class="empty-state">Ошибка загрузки: ${safe(error.message)}</div>`;}
 }
@@ -124,7 +152,7 @@ function renderTask(task){
     html+="</div>";return html;
   }).join("");
   const overdueClass=overdue?"overdue-task":done?"completed-task":"";
-  return `<article class="task ${overdueClass}"><div class="task-top"><div><h3><span class="task-number">№${task.no}</span>${safe(task.title)}</h3></div><span class="task-status ${statusClass}">${status}</span></div>${task.description?`<p class="task-description">${safe(task.description)}</p>`:""}<div class="people-title">${manager?"Исполнители и контроль результатов":"Мой срок и состояние выполнения"}</div><div class="people-grid">${people}</div><div class="task-footer"><button class="button secondary history-toggle" type="button" data-action="history" data-id="${task.id}" aria-expanded="false">История задачи</button><span class="muted">Создана: ${date(task.created)}</span></div><div class="history-panel" id="history-${task.id}" hidden></div></article>`;
+  return `<article data-task-id="${task.id}" class="task ${overdueClass}"><div class="task-top"><div><h3><span class="task-number">№${task.no}</span>${safe(task.title)}</h3></div><span class="task-status ${statusClass}">${status}</span></div>${task.description?`<p class="task-description">${safe(task.description)}</p>`:""}<div class="people-title">${manager?"Исполнители и контроль результатов":"Мой срок и состояние выполнения"}</div><div class="people-grid">${people}</div><div class="task-footer"><button class="button secondary history-toggle" type="button" data-action="history" data-id="${task.id}" aria-expanded="false">История задачи</button><span class="muted">Создана: ${date(task.created)}</span></div><div class="history-panel" id="history-${task.id}" hidden></div></article>`;
 }
 $("tasks").addEventListener("click",async e=>{
   const button=e.target.closest("button[data-action]");if(!button)return;
@@ -163,3 +191,4 @@ $("tasks").addEventListener("click",async e=>{
   }catch(error){alert(error.message);}finally{button.disabled=false;}
 });
 init();
+setInterval(()=>{if(!document.hidden)refreshNotifications();},30000);

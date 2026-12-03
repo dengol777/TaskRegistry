@@ -13,7 +13,16 @@
       <img class="brand-logo" src="https://cherles.com/templates/images/logo_whitetext.svg" alt="Череповецлес">
       <div><div class="brand-name">ЗАДАЧИ</div><div class="brand-caption">Менеджер задач службы охраны труда</div></div>
     </div>
-    <label class="user-switch">Тестовый пользователь <select id="user" aria-label="Тестовый пользователь"></select></label>
+    <div class="topbar-actions">
+      <div class="notification-wrap">
+        <button id="notification-toggle" class="notification-toggle" type="button" aria-label="Уведомления" aria-expanded="false" title="Уведомления">🔔<span id="notification-count" class="notification-count" hidden>0</span></button>
+        <section id="notification-panel" class="notification-panel" hidden aria-label="Центр уведомлений">
+          <div class="notification-heading"><strong>Уведомления</strong><button id="mark-all-read" class="mark-all-read" type="button">Отметить все прочитанными</button></div>
+          <div id="notification-list" class="notification-list"><div class="notification-empty">Загрузка…</div></div>
+        </section>
+      </div>
+      <label class="user-switch">Тестовый пользователь <select id="user" aria-label="Тестовый пользователь"></select></label>
+    </div>
   </header>
 
   <main class="page">
@@ -53,7 +62,7 @@
       <summary><span><span class="eyebrow">ТЕХНИЧЕСКИЙ РАЗДЕЛ</span><strong>Тестовый журнал уведомлений</strong></span><span class="muted">Пока без подключения Exchange</span></summary>
       <pre id="mail"></pre>
     </details>
-    <footer>ЗАДАЧИ · демонстрационная версия 0.7</footer>
+    <footer>ЗАДАЧИ · демонстрационная версия 0.8</footer>
   </main>
   <script src="app.js"></script>
 </body>

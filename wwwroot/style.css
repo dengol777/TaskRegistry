@@ -43,3 +43,31 @@
 .assignee-row select:focus{border-color:#6a9cbd;box-shadow:0 0 0 3px rgba(36,107,156,.1)}
 
 .history-toggle{font-size:12px;padding:7px 11px;min-height:34px}.history-panel{margin-top:10px;padding:12px 14px;border:1px solid #e8edf2;border-radius:9px;background:#fbfcfd}.history-entry{display:grid;grid-template-columns:155px minmax(0,1fr);gap:12px;padding:8px 0;border-bottom:1px solid #edf1f4;font-size:12px;line-height:1.5}.history-entry:last-child{border-bottom:0}.history-time{color:#7b8998;font-variant-numeric:tabular-nums}.history-content{color:#43566a}.history-content strong{color:#263d52}.legacy-entry{color:#718092}.history-loading,.history-empty{font-size:12px;color:#7b8998;padding:5px 0}@media(max-width:600px){.history-entry{grid-template-columns:1fr;gap:2px}.history-time{font-size:11px}}
+
+/* Центр уведомлений версии 0.8 */
+.topbar-actions{display:flex;align-items:center;justify-content:flex-end;gap:18px;min-width:0}
+.notification-wrap{position:relative;flex:0 0 auto}
+.notification-toggle{position:relative;width:42px;height:42px;border:1px solid #54718a;border-radius:10px;background:#244e70;color:#fff;font-size:20px;cursor:pointer;display:grid;place-items:center}
+.notification-toggle:hover{background:#315d80}
+.notification-count{position:absolute;top:-7px;right:-7px;min-width:19px;height:19px;padding:0 5px;border-radius:20px;background:#d94b45;color:#fff;border:2px solid var(--navy);font-size:10px;font-weight:750;line-height:15px;text-align:center}
+.notification-panel{position:absolute;z-index:20;right:0;top:51px;width:min(420px,calc(100vw - 24px));max-height:min(620px,75vh);overflow:hidden;background:#fff;color:var(--ink);border:1px solid var(--line);border-radius:12px;box-shadow:0 14px 36px rgba(13,35,54,.22)}
+.notification-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:13px 14px;border-bottom:1px solid var(--line)}
+.notification-heading strong{font-size:14px}
+.mark-all-read{border:0;background:transparent;color:var(--blue);font:600 11px "Segoe UI",Arial,sans-serif;cursor:pointer;padding:5px}
+.mark-all-read:disabled{opacity:.45;cursor:default}
+.notification-list{overflow:auto;max-height:calc(min(620px,75vh) - 48px)}
+.notification-item{display:block;width:100%;padding:12px 14px;border:0;border-bottom:1px solid #edf1f4;background:#fff;text-align:left;color:var(--ink);cursor:pointer}
+.notification-item:hover{background:#f6f9fb}
+.notification-item.unread{background:#f0f7fc;border-left:3px solid var(--blue);padding-left:11px}
+.notification-item-top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.notification-item-top strong{font-size:12px;line-height:1.35}
+.notification-item-top>span{flex:0 0 auto;color:#8492a1;font-size:10px}
+.notification-message{display:block;margin-top:5px;color:#5f7081;font-size:11px;line-height:1.45;overflow-wrap:anywhere}
+.notification-task{display:block;margin-top:7px;color:var(--blue);font-size:10px;font-weight:700}
+.notification-empty{padding:22px 14px;text-align:center;color:var(--muted);font-size:12px}
+.task.notification-target{outline:3px solid rgba(36,107,156,.28);box-shadow:0 0 0 6px rgba(36,107,156,.08);transition:outline .25s,box-shadow .25s}
+@media(max-width:760px){
+ .topbar-actions{width:100%;justify-content:space-between;gap:10px}
+ .notification-panel{right:auto;left:0}
+ .user-switch{flex:1;min-width:0}
+}
