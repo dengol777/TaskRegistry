@@ -34,6 +34,7 @@ foreach (var task in tasks)
     task.Returned ??= new List<string>();
     task.ReviewNotes ??= new Dictionary<string, string>();
     task.History ??= new List<string>();
+    task.Events ??= new List<TaskEvent>();
 
     // В прежней версии отметка специалиста считалась окончательным выполнением.
     // Теперь это передача результата руководителю на проверку.
@@ -67,6 +68,19 @@ void Save() => File.WriteAllText(dbPath, JsonSerializer.Serialize(tasks, jsonOpt
 // В тестовом режиме неизвестный логин не должен автоматически получать права руководителя.
 UserInfo User(string? login) => users.FirstOrDefault(x => x.Login == login) ?? users[1];
 string DisplayName(string? login) => users.FirstOrDefault(x => x.Login == login)?.Name ?? login ?? "неизвестный пользователь";
+void AddEvent(TaskItem task, string type, string? actorLogin, string description, string? targetLogin = null)
+{
+    task.Events.Add(new TaskEvent
+    {
+        Id = Guid.NewGuid(),
+        Date = DateTime.Now,
+        Type = type,
+        ActorLogin = actorLogin ?? "system",
+        ActorName = DisplayName(actorLogin),
+        TargetLogin = targetLogin,
+        Description = description
+    });
+}
 var mailPath = Path.Combine(dataDir, "mail.txt");
 void Mail(TaskItem task, string subject, string body, IEnumerable<string>? recipients = null) =>
     File.AppendAllText(mailPath, $"{DateTime.Now:g} | {subject} | задача #{task.No} | адресаты: {string.Join(",", recipients ?? task.Assignees)}\n{body}\n---\n");
@@ -124,8 +138,11 @@ app.MapPost("/api/tasks", (CreateTask request, string? user) =>
         CreatedBy = User(user).Login,
         Assignees = assignees,
         DueBy = assignees.ToDictionary(x => x, _ => request.Due),
-        History = new List<string> { $"{DateTime.Now:g} — создана задача" }
+        History = new List<string>(),
+        Events = new List<TaskEvent>()
     };
+    AddEvent(task, "created", User(user).Login, $"Создана задача №{task.No}: {task.Title}");
+    foreach (var assignee in assignees) AddEvent(task, "assigned", User(user).Login, $"Назначен исполнитель: {DisplayName(assignee)}", assignee);
     tasks.Add(task);
     Save();
     Mail(task, "Новая задача", "Письмо в тестовом режиме записано как событие; Exchange не подключён.");
@@ -143,7 +160,7 @@ app.MapPost("/api/tasks/{id:guid}/acknowledge", (Guid id, string? user) =>
     if (!task.Acknowledged.Contains(current.Login))
     {
         task.Acknowledged.Add(current.Login);
-        task.History.Add($"{DateTime.Now:g} — {current.Name} принял задачу к исполнению");
+        AddEvent(task, "acknowledged", current.Login, "Принял задачу к исполнению", current.Login);
         Save();
         Mail(task, "Задача принята к исполнению", $"{current.Name} подтвердил получение задачи №{task.No} и приступил к работе.", new[] { "manager@example.local" });
     }
@@ -194,7 +211,7 @@ app.MapPost("/api/tasks/{id:guid}/complete", async (Guid id, HttpRequest httpReq
     task.SubmissionFiles[current.Login] = savedFiles;
     task.Submitted.Add(current.Login);
     task.Returned.Remove(current.Login);
-    task.History.Add($"{DateTime.Now:g} — {current.Name} передал результат руководителю на проверку: {comment}; приложено файлов: {savedFiles.Count}");
+    AddEvent(task, "submitted", current.Login, $"Передал результат на проверку. Комментарий: {(string.IsNullOrWhiteSpace(comment) ? "не указан" : comment)}. Приложено файлов: {savedFiles.Count}", current.Login);
     Save();
     Mail(task, "Результат задачи передан на проверку", $"{current.Name} передал задачу на проверку руководителю. Комментарий: {comment}. Приложено файлов: {savedFiles.Count}.", new[] { "manager@example.local" });
     return Results.Ok(task);
@@ -224,7 +241,7 @@ app.MapPost("/api/tasks/{id:guid}/accept/{login}", (Guid id, string login, strin
     task.Submitted.Remove(login);
     task.Returned.Remove(login);
     if (!task.Accepted.Contains(login)) task.Accepted.Add(login);
-    task.History.Add($"{DateTime.Now:g} — руководитель принял результат работы {DisplayName(login)}");
+    AddEvent(task, "accepted", User(user).Login, $"Принял результат работы специалиста {DisplayName(login)}", login);
     Save();
     Mail(task, "Результат работы принят", $"Руководитель принял результат по задаче №{task.No}.", new[] { users.First(x => x.Login == login).Email });
     return Results.Ok(task);
@@ -240,7 +257,7 @@ app.MapPost("/api/tasks/{id:guid}/return/{login}", (Guid id, string login, Revie
     task.Accepted.Remove(login);
     task.Returned.Add(login);
     task.ReviewNotes[login] = request.Comment ?? "";
-    task.History.Add($"{DateTime.Now:g} — руководитель вернул результат {DisplayName(login)} на доработку. {request.Comment}");
+    AddEvent(task, "returned", User(user).Login, $"Вернул результат специалиста {DisplayName(login)} на доработку. Замечания: {(string.IsNullOrWhiteSpace(request.Comment) ? "не указаны" : request.Comment)}", login);
     Save();
     Mail(task, "Результат возвращён на доработку", $"Результат по задаче №{task.No} возвращён на доработку. Комментарий: {request.Comment}", new[] { users.First(x => x.Login == login).Email });
     return Results.Ok(task);
@@ -268,7 +285,7 @@ app.MapPost("/api/tasks/{id:guid}/extend", (Guid id, ExtendRequest request, stri
         State = "Ожидает решения"
     };
     task.Extensions.Add(extension);
-    task.History.Add($"{DateTime.Now:g} — {current.Name} запросил продление до {request.Date:dd.MM.yyyy}: {extension.Reason}");
+    AddEvent(task, "extension-requested", current.Login, $"Запросил продление срока до {request.Date:dd.MM.yyyy}. Причина: {(string.IsNullOrWhiteSpace(extension.Reason) ? "не указана" : extension.Reason)}", current.Login);
     Save();
     Mail(task, "Запрос продления срока", $"{current.Name} просит продлить срок до {request.Date:dd.MM.yyyy}. Причина: {extension.Reason}", new[] { "manager@example.local" });
     return Results.Ok(task);
@@ -290,10 +307,25 @@ app.MapPost("/api/tasks/{id:guid}/decision/{login}", (Guid id, string login, Dec
     {
         extension.State = "Отклонено";
     }
-    task.History.Add($"{DateTime.Now:g} — руководитель {(request.Approve ? "согласовал" : "отклонил")} продление для {DisplayName(login)} до {extension.Date:dd.MM.yyyy}");
+    AddEvent(task, request.Approve ? "extension-approved" : "extension-rejected", User(user).Login, $"{(request.Approve ? "Согласовал" : "Отклонил")} запрос на продление срока специалиста {DisplayName(login)} до {extension.Date:dd.MM.yyyy}", login);
     Save();
     Mail(task, "Решение по продлению срока", $"{DisplayName(login)}: {extension.State}.", new[] { users.First(x => x.Login == login).Email });
     return Results.Ok(task);
+});
+
+app.MapGet("/api/tasks/{id:guid}/history", (Guid id, string? user) =>
+{
+    var current = User(user);
+    var task = tasks.FirstOrDefault(x => x.Id == id);
+    if (task == null) return Results.NotFound();
+    if (current.Role != "manager" && (current.Role != "specialist" || !task.Assignees.Contains(current.Login))) return Results.Forbid();
+
+    var events = current.Role == "manager"
+        ? task.Events.OrderBy(x => x.Date).ToList()
+        : task.Events.Where(x => x.TargetLogin == null || x.TargetLogin == current.Login || x.ActorLogin == current.Login).OrderBy(x => x.Date).ToList();
+    // Старые текстовые записи доступны руководителю; для специалистов они не показываются,
+    // поскольку в них нет данных, позволяющих надёжно определить адресата события.
+    return Results.Ok(new { legacy = current.Role == "manager" ? task.History : new List<string>(), events });
 });
 
 app.MapGet("/api/mail", () => Results.Text(File.Exists(mailPath) ? File.ReadAllText(mailPath) : "Пока уведомлений нет."));
@@ -339,6 +371,7 @@ class TaskItem
     // Старое поле читается при миграции и больше не используется интерфейсом.
     public LegacyExtension? Extension { get; set; }
     public List<string> History { get; set; } = new();
+    public List<TaskEvent> Events { get; set; } = new();
     public string Status => Assignees.Count > 0 && Assignees.All(x => Accepted.Contains(x)) ? "Выполнена" : "В работе";
 }
 class ExtensionRequest
@@ -358,3 +391,14 @@ class LegacyExtension
     public string State { get; set; } = "";
 }
 
+
+class TaskEvent
+{
+    public Guid Id { get; set; }
+    public DateTime Date { get; set; }
+    public string Type { get; set; } = "";
+    public string ActorLogin { get; set; } = "";
+    public string ActorName { get; set; } = "";
+    public string? TargetLogin { get; set; }
+    public string Description { get; set; } = "";
+}

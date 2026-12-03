@@ -124,12 +124,27 @@ function renderTask(task){
     html+="</div>";return html;
   }).join("");
   const overdueClass=overdue?"overdue-task":done?"completed-task":"";
-  return `<article class="task ${overdueClass}"><div class="task-top"><div><h3><span class="task-number">№${task.no}</span>${safe(task.title)}</h3></div><span class="task-status ${statusClass}">${status}</span></div>${task.description?`<p class="task-description">${safe(task.description)}</p>`:""}<div class="people-title">${manager?"Исполнители и контроль результатов":"Мой срок и состояние выполнения"}</div><div class="people-grid">${people}</div><div class="task-footer">${manager?`<details><summary>История задачи</summary><div class="history">${(task.history||[]).map(x=>safe(x)).join("<br>")}</div></details>`:""}<span class="muted">Создана: ${date(task.created)}</span></div></article>`;
+  return `<article class="task ${overdueClass}"><div class="task-top"><div><h3><span class="task-number">№${task.no}</span>${safe(task.title)}</h3></div><span class="task-status ${statusClass}">${status}</span></div>${task.description?`<p class="task-description">${safe(task.description)}</p>`:""}<div class="people-title">${manager?"Исполнители и контроль результатов":"Мой срок и состояние выполнения"}</div><div class="people-grid">${people}</div><div class="task-footer"><button class="button secondary history-toggle" type="button" data-action="history" data-id="${task.id}" aria-expanded="false">История задачи</button><span class="muted">Создана: ${date(task.created)}</span></div><div class="history-panel" id="history-${task.id}" hidden></div></article>`;
 }
 $("tasks").addEventListener("click",async e=>{
   const button=e.target.closest("button[data-action]");if(!button)return;
   const {action,id,login,approve}=button.dataset;button.disabled=true;
   try{
+    if(action==="history"){
+      const panel=$(`history-${id}`);
+      const opening=panel.hidden;
+      panel.hidden=!opening;
+      button.setAttribute("aria-expanded",String(opening));
+      if(opening&&!panel.dataset.loaded){
+        panel.innerHTML='<div class="history-loading">Загрузка истории…</div>';
+        const result=await api(`/api/tasks/${id}/history`);
+        const legacy=(result.legacy||[]).map(item=>`<div class="history-entry legacy-entry"><span class="history-time">Ранее</span><span>${safe(item)}</span></div>`).join("");
+        const events=(result.events||[]).map(item=>`<div class="history-entry"><span class="history-time">${new Date(item.date).toLocaleString("ru-RU")}</span><span class="history-content"><strong>${safe(item.actorName)}</strong> — ${safe(item.description)}</span></div>`).join("");
+        panel.innerHTML=legacy+events||'<div class="history-empty">Событий пока нет.</div>';
+        panel.dataset.loaded="true";
+      }
+      return;
+    }
     if(action==="acknowledge"){
       if(!confirm("Подтвердить, что вы ознакомились с задачей и принимаете её к исполнению?"))return;
       await api(`/api/tasks/${id}/acknowledge`,{method:"POST"});
