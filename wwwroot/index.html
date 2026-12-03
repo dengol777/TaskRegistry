@@ -34,6 +34,7 @@
     <nav id="manager-tabs" class="manager-tabs" role="tablist" aria-label="Разделы руководителя" hidden>
       <button id="tab-registry" class="manager-tab active" type="button" role="tab" aria-selected="true" aria-controls="registry-panel"><span class="tab-icon" aria-hidden="true">▤</span>Реестр задач</button>
       <button id="tab-analytics" class="manager-tab" type="button" role="tab" aria-selected="false" aria-controls="analytics-panel"><span class="tab-icon" aria-hidden="true">▥</span>Аналитика задач</button>
+      <button id="tab-templates" class="manager-tab" type="button" role="tab" aria-selected="false" aria-controls="templates-panel"><span class="tab-icon" aria-hidden="true">▧</span>Шаблоны</button>
     </nav>
 
     <section id="analytics-panel" class="panel analytics-panel" hidden>
@@ -81,6 +82,27 @@
       </div>
     </section>
 
+    <section id="templates-panel" class="panel templates-panel" hidden>
+      <div class="section-heading templates-heading">
+        <div><div class="eyebrow">БЫСТРАЯ ПОСТАНОВКА ПОРУЧЕНИЙ</div><h2>Шаблоны задач</h2><p class="analytics-caption">Сохранённые заготовки для типовых задач. Шаблон не создаёт задачу автоматически — перед постановкой можно проверить и изменить все поля.</p></div>
+        <button id="template-new" class="button primary" type="button">＋ Новый шаблон</button>
+      </div>
+      <form id="template-form" class="template-editor" hidden>
+        <div class="section-heading"><div><div class="eyebrow">НАСТРОЙКА ЗАГОТОВКИ</div><h3 id="template-editor-title">Новый шаблон</h3></div></div>
+        <div class="template-form-grid">
+          <label class="field">Название шаблона<input id="template-name" maxlength="120" required placeholder="Например: Ежеквартальная проверка"></label>
+          <label class="field">Название создаваемой задачи<input id="template-title" maxlength="180" required placeholder="Название поручения"></label>
+          <label class="field field-wide">Описание и ожидаемый результат<textarea id="template-description" rows="3" placeholder="Типовое содержание поручения"></textarea></label>
+          <label class="field">Категория<select id="template-category" required></select></label>
+          <label class="field">Приоритет<select id="template-priority" required></select></label>
+          <label class="field">Типовой срок, дней<input id="template-days" type="number" min="1" max="3650" value="7" required></label>
+          <div class="field field-wide"><span>Исполнители по умолчанию</span><div id="template-assignees" class="template-assignees"></div><span class="field-help">Можно оставить пустым и назначить специалистов при создании задачи.</span></div>
+        </div>
+        <div class="form-actions"><button id="template-save" class="button primary" type="submit">Сохранить шаблон</button><button id="template-cancel" class="button secondary" type="button">Отмена</button></div>
+      </form>
+      <div id="templates-list" class="templates-list"><div class="empty-state">Загрузка шаблонов…</div></div>
+    </section>
+
     <section id="registry-panel" class="panel registry-panel">
     <section id="form" class="create-panel" hidden>
       <div class="section-heading"><div><div class="eyebrow">НОВОЕ ПОРУЧЕНИЕ</div><h2>Поставить задачу</h2></div><span class="section-icon" aria-hidden="true">＋</span></div>
@@ -91,7 +113,7 @@
         <label class="field">Приоритет<select id="priority" required></select></label>
         <label class="field">Первоначальный срок<input id="due" type="date" required></label>
         <div class="field field-wide"><span>Ответственные специалисты</span><div id="assignee-fields" class="assignee-fields"><div class="assignee-row"><select class="assignee-select" required aria-label="Исполнитель"></select></div></div><div class="assignee-controls"><button id="add-assignee" class="button secondary" type="button">＋ Добавить исполнителя</button><span class="field-help">Можно назначить одного или нескольких специалистов. Каждый исполнитель выбирается в отдельном поле.</span></div></div>
-        <div class="form-actions"><button class="button primary" type="submit">Создать задачу</button><button id="cancel-create" class="button secondary" type="button">Отмена</button><span class="form-note">Срок каждого исполнителя впоследствии можно продлить отдельно.</span></div>
+        <div class="form-actions"><button class="button primary" type="submit">Создать задачу</button><button id="save-as-template" class="button secondary" type="button">Сохранить как шаблон</button><button id="cancel-create" class="button secondary" type="button">Отмена</button><span class="form-note">Срок каждого исполнителя впоследствии можно продлить отдельно.</span></div>
       </form>
     </section>
 
