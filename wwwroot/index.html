@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#173b5b">
-  <title>TaskRegistry — реестр задач службы ОТ</title>
+  <title>ЗАДАЧИ — менеджер задач службы ОТ</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <div class="brand-mark" aria-hidden="true">ТР</div>
-      <div><div class="brand-name">TaskRegistry</div><div class="brand-caption">Реестр задач службы охраны труда</div></div>
+      <img class="brand-logo" src="https://cherles.com/templates/images/logo_whitetext.svg" alt="Череповецлес">
+      <div><div class="brand-name">ЗАДАЧИ</div><div class="brand-caption">Менеджер задач службы охраны труда</div></div>
     </div>
     <label class="user-switch">Тестовый пользователь <select id="user" aria-label="Тестовый пользователь"></select></label>
   </header>
@@ -22,19 +22,19 @@
       <div class="today" id="today"></div>
     </section>
 
-    <section id="form" class="panel create-panel">
+    <section id="form" class="panel create-panel" hidden>
       <div class="section-heading"><div><div class="eyebrow">НОВОЕ ПОРУЧЕНИЕ</div><h2>Поставить задачу</h2></div><span class="section-icon" aria-hidden="true">＋</span></div>
       <form id="create" class="create-form">
         <label class="field field-wide">Название задачи<input id="title" placeholder="Например: подготовить отчёт по охране труда" required maxlength="180"></label>
         <label class="field field-wide">Описание и ожидаемый результат<textarea id="desc" placeholder="Укажите содержание поручения, необходимые действия и результат"></textarea></label>
         <label class="field">Первоначальный срок<input id="due" type="date" required></label>
-        <label class="field field-wide">Ответственные специалисты <select id="assignees" multiple required aria-describedby="assignees-help"></select><span class="field-help" id="assignees-help">На компьютере используйте Ctrl для выбора нескольких специалистов. На телефоне можно выбрать несколько пунктов касанием.</span></label>
-        <div class="form-actions"><button class="button primary" type="submit">Создать задачу</button><span class="form-note">Срок каждого исполнителя впоследствии можно продлить отдельно.</span></div>
+        <div class="field field-wide"><span>Ответственные специалисты</span><div id="assignee-fields" class="assignee-fields"><div class="assignee-row"><select class="assignee-select" required aria-label="Исполнитель"></select></div></div><div class="assignee-controls"><button id="add-assignee" class="button secondary" type="button">＋ Добавить исполнителя</button><span class="field-help">Можно назначить одного или нескольких специалистов. Каждый исполнитель выбирается в отдельном поле.</span></div></div>
+        <div class="form-actions"><button class="button primary" type="submit">Создать задачу</button><button id="cancel-create" class="button secondary" type="button">Отмена</button><span class="form-note">Срок каждого исполнителя впоследствии можно продлить отдельно.</span></div>
       </form>
     </section>
 
     <section class="panel registry-panel">
-      <div class="section-heading registry-heading"><div><div class="eyebrow">КОНТРОЛЬ ИСПОЛНЕНИЯ</div><h2 id="registry-title">Реестр задач</h2></div><div class="record-count" id="record-count">0 задач</div></div>
+      <div class="section-heading registry-heading"><div><div class="eyebrow">КОНТРОЛЬ ИСПОЛНЕНИЯ</div><h2 id="registry-title">Задачи</h2></div><div class="registry-actions"><div class="record-count" id="record-count">0 задач</div><button id="show-create" class="button primary" type="button">＋ Создать задачу</button></div></div>
       <div class="stats" id="stats">
         <div class="stat"><span>Всего</span><strong id="stat-total">0</strong></div>
         <div class="stat"><span>В работе</span><strong id="stat-active">0</strong></div>
@@ -53,7 +53,7 @@
       <summary><span><span class="eyebrow">ТЕХНИЧЕСКИЙ РАЗДЕЛ</span><strong>Тестовый журнал уведомлений</strong></span><span class="muted">Пока без подключения Exchange</span></summary>
       <pre id="mail"></pre>
     </details>
-    <footer>TaskRegistry · локальный прототип · версия 0.5</footer>
+    <footer>ЗАДАЧИ · демонстрационная версия 0.6</footer>
   </main>
   <script src="app.js"></script>
 </body>

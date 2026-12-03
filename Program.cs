@@ -11,7 +11,7 @@ var dbPath = Path.Combine(dataDir, "tasks.json");
 var jsonOptions = new JsonSerializerOptions { WriteIndented = true };
 var users = new[]
 {
-    new UserInfo("manager", "Начальник службы ОТ", "manager@example.local", "manager"),
+    new UserInfo("manager", "Руководитель службы ОТ", "manager@example.local", "manager"),
     new UserInfo("specialist1", "Специалист ОТ №1", "specialist1@example.local", "specialist"),
     new UserInfo("specialist2", "Специалист ОТ №2", "specialist2@example.local", "specialist"),
     new UserInfo("specialist3", "Специалист ОТ №3", "specialist3@example.local", "specialist")
@@ -28,6 +28,7 @@ foreach (var task in tasks)
     task.DueBy ??= new Dictionary<string, DateTime>();
     task.Extensions ??= new List<ExtensionRequest>();
     task.Done ??= new List<string>();
+    task.Acknowledged ??= new List<string>();
     task.Submitted ??= new List<string>();
     task.Accepted ??= new List<string>();
     task.Returned ??= new List<string>();
@@ -88,6 +89,7 @@ app.MapGet("/api/tasks", (string? user) =>
         Due = t.DueBy.GetValueOrDefault(current.Login, t.Due), Created = t.Created, CreatedBy = t.CreatedBy,
         Assignees = new List<string> { current.Login },
         Done = new List<string>(),
+        Acknowledged = t.Acknowledged.Contains(current.Login) ? new List<string> { current.Login } : new List<string>(),
         Submitted = t.Submitted.Contains(current.Login) ? new List<string> { current.Login } : new List<string>(),
         Accepted = t.Accepted.Contains(current.Login) ? new List<string> { current.Login } : new List<string>(),
         Returned = t.Returned.Contains(current.Login) ? new List<string> { current.Login } : new List<string>(),
@@ -130,12 +132,31 @@ app.MapPost("/api/tasks", (CreateTask request, string? user) =>
     return Results.Ok(task);
 });
 
+app.MapPost("/api/tasks/{id:guid}/acknowledge", (Guid id, string? user) =>
+{
+    var current = User(user);
+    var task = tasks.FirstOrDefault(x => x.Id == id);
+    if (task == null) return Results.NotFound();
+    if (current.Role != "specialist" || !task.Assignees.Contains(current.Login)) return Results.Forbid();
+    if (task.Accepted.Contains(current.Login) || task.Submitted.Contains(current.Login))
+        return Results.BadRequest("По этой задаче уже передан или принят результат.");
+    if (!task.Acknowledged.Contains(current.Login))
+    {
+        task.Acknowledged.Add(current.Login);
+        task.History.Add($"{DateTime.Now:g} — {current.Name} принял задачу к исполнению");
+        Save();
+        Mail(task, "Задача принята к исполнению", $"{current.Name} подтвердил получение задачи №{task.No} и приступил к работе.", new[] { "manager@example.local" });
+    }
+    return Results.Ok(task);
+});
+
 app.MapPost("/api/tasks/{id:guid}/complete", async (Guid id, HttpRequest httpRequest, string? user) =>
 {
     var task = tasks.FirstOrDefault(x => x.Id == id);
     var current = User(user);
     if (task == null) return Results.NotFound();
     if (!task.Assignees.Contains(current.Login) || current.Role != "specialist") return Results.Forbid();
+    if (!task.Acknowledged.Contains(current.Login)) return Results.BadRequest("Сначала подтвердите получение задачи кнопкой «Принять к исполнению».");
     if (task.Accepted.Contains(current.Login)) return Results.BadRequest("Руководитель уже принял выполнение этой задачи.");
     if (task.Submitted.Contains(current.Login)) return Results.BadRequest("Задача уже передана руководителю на проверку.");
 
@@ -307,6 +328,7 @@ class TaskItem
     public List<string> Assignees { get; set; } = new();
     // Done — поле прежней версии, сохраняется только для миграции.
     public List<string> Done { get; set; } = new();
+    public List<string> Acknowledged { get; set; } = new();
     public List<string> Submitted { get; set; } = new();
     public List<string> Accepted { get; set; } = new();
     public List<string> Returned { get; set; } = new();

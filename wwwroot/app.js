@@ -29,10 +29,31 @@ async function init(){
     $("user").innerHTML=users.map(u=>`<option value="${safe(u.login)}">${safe(u.name)}</option>`).join("");
     $("user").value=current;
     $("user").onchange=()=>{current=$("user").value;draw();};
-    $("assignees").innerHTML=users.filter(u=>u.role==="specialist").map(u=>`<option value="${safe(u.login)}">${safe(u.name)}</option>`).join("");
-    $("assignee-filter").innerHTML='<option value="all">Все специалисты</option>'+users.filter(u=>u.role==="specialist").map(u=>`<option value="${safe(u.login)}">${safe(u.name)}</option>`).join("");
+    const specialistOptions=users.filter(u=>u.role==="specialist").map(u=>`<option value="${safe(u.login)}">${safe(u.name)}</option>`).join("");
+    $("assignee-filter").innerHTML='<option value="all">Все специалисты</option>'+specialistOptions;
+    function refreshAssigneeFields(){
+      const selects=[...$("assignee-fields").querySelectorAll(".assignee-select")];
+      const selected=selects.map(x=>x.value).filter(Boolean);
+      selects.forEach(select=>{
+        const currentValue=select.value;
+        select.innerHTML='<option value="">Выберите исполнителя</option>'+users.filter(u=>u.role==="specialist").map(u=>`<option value="${safe(u.login)}" ${selected.includes(u.login)&&u.login!==currentValue?"disabled":""}>${safe(u.name)}</option>`).join("");
+        select.value=currentValue;
+      });
+      $("add-assignee").disabled=selects.length>=users.filter(u=>u.role==="specialist").length;
+    }
+    $("assignee-fields").addEventListener("change",refreshAssigneeFields);
+    $("add-assignee").onclick=()=>{
+      const row=document.createElement("div");row.className="assignee-row";
+      row.innerHTML='<select class="assignee-select" required aria-label="Дополнительный исполнитель"></select><button class="remove-assignee" type="button" aria-label="Удалить исполнителя" title="Удалить поле">×</button>';
+      $("assignee-fields").append(row);refreshAssigneeFields();
+    };
+    $("assignee-fields").addEventListener("click",e=>{const remove=e.target.closest(".remove-assignee");if(remove){remove.closest(".assignee-row").remove();refreshAssigneeFields();}});
+    refreshAssigneeFields();
+    $("show-create").onclick=()=>{$("form").hidden=false;$("show-create").hidden=true;$("title").focus();};
+    $("cancel-create").onclick=()=>{ $("form").hidden=true;$("show-create").hidden=false; };
+
     $("today").textContent=ruDate.format(new Date());
-    $("create").onsubmit=async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{await api("/api/tasks",{method:"POST",body:JSON.stringify({title:$("title").value,description:$("desc").value,due:$("due").value,assignees:[...$("assignees").selectedOptions].map(o=>o.value)})});e.target.reset();$("filter").value="active";await draw();}catch(error){alert(error.message);}finally{button.disabled=false;}};
+    $("create").onsubmit=async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{await api("/api/tasks",{method:"POST",body:JSON.stringify({title:$("title").value,description:$("desc").value,due:$("due").value,assignees:[...$("assignee-fields").querySelectorAll(".assignee-select")].map(o=>o.value).filter(Boolean)})});e.target.reset();$("assignee-fields").innerHTML='<div class="assignee-row"><select class="assignee-select" required aria-label="Исполнитель"></select></div>';refreshAssigneeFields();$("form").hidden=true;$("show-create").hidden=false;$("filter").value="active";await draw();}catch(error){alert(error.message);}finally{button.disabled=false;}};
     ["search","filter","assignee-filter"].forEach(id=>$(id).addEventListener(id==="search"?"input":"change",renderTasks));
     await draw();
   }catch(error){$("tasks").innerHTML=`<div class="empty-state">Не удалось загрузить приложение: ${safe(error.message)}</div>`;}
@@ -41,7 +62,8 @@ async function draw(){
   try{
     allTasks=await api("/api/tasks");
     const manager=current==="manager";
-    $("form").hidden=!manager;$("assignee-filter-wrap").hidden=!manager;$("stats").hidden=!manager;
+    if(!manager){$("form").hidden=true;$("show-create").hidden=true;}else if($("form").hidden){$("show-create").hidden=false;}
+    $("assignee-filter-wrap").hidden=!manager;$("stats").hidden=!manager;
     $("welcome-title").textContent=manager?"Задачи службы ОТ":"Мои задачи";
     $("welcome-subtitle").textContent=manager?"Постановка поручений, проверка результатов и контроль исполнения":"Ваши поручения, индивидуальные сроки и результаты проверки";
     $("registry-title").textContent=manager?"Реестр задач":"Мои задачи";
@@ -79,8 +101,9 @@ function renderTask(task){
   const statusClass=done?"ok":review?"warn":overdue?"danger":"";
   const people=task.assignees.map(login=>{
     const ownDue=(task.dueBy||{})[login]||task.due,isSubmitted=ownSubmitted(task,login),isAccepted=ownAccepted(task,login),isReturned=ownReturned(task,login),pending=pendingFor(task,login),last=latestFor(task,login),late=isOverdue(task,login);
-    let personState=isAccepted?"Принято руководителем":isSubmitted?"На проверке у руководителя":isReturned?"На доработке":late?"Просрочено":"В работе";
-    let pillClass=isAccepted?"ok":isSubmitted?"wait":isReturned?"danger":late?"overdue":"";
+    const acknowledged=(task.acknowledged||[]).includes(login);
+    let personState=isAccepted?"Принято руководителем":isSubmitted?"На проверке у руководителя":isReturned?"На доработке":!acknowledged?"Ожидает принятия":late?"Просрочено":"Принята к исполнению";
+    let pillClass=isAccepted?"ok":isSubmitted?"wait":isReturned?"danger":!acknowledged?"wait":late?"overdue":"ok";
     let html=`<div class="person">`;
     if(manager)html+=`<div class="person-head"><strong>${safe(name(login))}</strong><span class="pill ${pillClass}">${personState}</span></div>`;
     else html+=`<div class="person-head"><strong>Мой результат</strong><span class="pill ${pillClass}">${personState}</span></div>`;
@@ -92,19 +115,25 @@ function renderTask(task){
     if(submittedFiles.length)html+=`<div class="request submitted-files"><strong>Приложенные результаты:</strong><ul>${submittedFiles.map(f=>`<li><a href="/api/tasks/${task.id}/files/${encodeURIComponent(login)}/${f.id}?user=${encodeURIComponent(current)}" target="_blank" rel="noopener">${safe(f.originalName)}</a> <span class="muted">(${(f.size/1024/1024).toFixed(2)} МБ)</span></li>`).join("")}</ul></div>`;
     if(manager&&pending)html+=`<div class="action"><button class="button primary" data-action="decision" data-id="${task.id}" data-login="${safe(login)}" data-approve="true">Согласовать продление</button><button class="button reject" data-action="decision" data-id="${task.id}" data-login="${safe(login)}" data-approve="false">Отклонить</button></div>`;
     if(manager&&isSubmitted)html+=`<div class="action review-actions"><button class="button primary" data-action="accept" data-id="${task.id}" data-login="${safe(login)}">Принять работу</button><button class="button reject" data-action="return" data-id="${task.id}" data-login="${safe(login)}">Вернуть на доработку</button></div>`;
-    if(!manager&&!isAccepted&&!isSubmitted){
+    if(!manager&&!isAccepted&&!isSubmitted&&!acknowledged)
+      html+=`<div class="action"><button class="button primary" data-action="acknowledge" data-id="${task.id}">Принять к исполнению</button></div>`;
+    if(!manager&&!isAccepted&&!isSubmitted&&acknowledged){
       if(!pending)html+=`<div class="action"><input type="date" id="date-${task.id}" min="${String(ownDue).slice(0,10)}" aria-label="Новая дата продления"><input id="reason-${task.id}" placeholder="Причина продления" aria-label="Причина продления"><button class="button secondary" data-action="extend" data-id="${task.id}">Запросить продление</button></div>`;
       html+=`<div class="action submit-result"><input id="comment-${task.id}" placeholder="Комментарий о выполнении" aria-label="Комментарий о выполнении"><label class="file-pick">Прикрепить файлы<input id="files-${task.id}" type="file" multiple></label><button class="button primary" data-action="complete" data-id="${task.id}">${isReturned?"Повторно передать на проверку":"Передать на проверку руководителю"}</button></div>`;
     }
     html+="</div>";return html;
   }).join("");
   const overdueClass=overdue?"overdue-task":done?"completed-task":"";
-  return `<article class="task ${overdueClass}"><div class="task-top"><div><h3><span class="task-number">№${task.no}</span>${safe(task.title)}</h3></div><span class="task-status ${statusClass}">${status}</span></div>${task.description?`<p class="task-description">${safe(task.description)}</p>`:""}<div class="people-title">${manager?"Исполнители и контроль результатов":"Мой срок и состояние выполнения"}</div>${people}<div class="task-footer">${manager?`<details><summary>История задачи</summary><div class="history">${(task.history||[]).map(x=>safe(x)).join("<br>")}</div></details>`:""}<span class="muted">Создана: ${date(task.created)}</span></div></article>`;
+  return `<article class="task ${overdueClass}"><div class="task-top"><div><h3><span class="task-number">№${task.no}</span>${safe(task.title)}</h3></div><span class="task-status ${statusClass}">${status}</span></div>${task.description?`<p class="task-description">${safe(task.description)}</p>`:""}<div class="people-title">${manager?"Исполнители и контроль результатов":"Мой срок и состояние выполнения"}</div><div class="people-grid">${people}</div><div class="task-footer">${manager?`<details><summary>История задачи</summary><div class="history">${(task.history||[]).map(x=>safe(x)).join("<br>")}</div></details>`:""}<span class="muted">Создана: ${date(task.created)}</span></div></article>`;
 }
 $("tasks").addEventListener("click",async e=>{
   const button=e.target.closest("button[data-action]");if(!button)return;
   const {action,id,login,approve}=button.dataset;button.disabled=true;
   try{
+    if(action==="acknowledge"){
+      if(!confirm("Подтвердить, что вы ознакомились с задачей и принимаете её к исполнению?"))return;
+      await api(`/api/tasks/${id}/acknowledge`,{method:"POST"});
+    }
     if(action==="complete"){
       const form=new FormData();
       form.append("comment",$(`comment-${id}`).value);
