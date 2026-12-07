@@ -82,11 +82,15 @@ void Save() => File.WriteAllText(dbPath, JsonSerializer.Serialize(tasks, jsonOpt
 void SaveNotifications() => File.WriteAllText(notificationsPath, JsonSerializer.Serialize(notifications, jsonOptions));
 void SaveTemplates() => File.WriteAllText(templatesPath, JsonSerializer.Serialize(templates, jsonOptions));
 
-DateTime FirstFutureOccurrence(TaskTemplate template)
+DateTime? FirstFutureOccurrence(TaskTemplate template)
 {
     var candidate = template.RepeatStart.Date;
-    while (candidate < DateTime.Today) candidate = NextOccurrence(template, candidate);
-    return candidate;
+    while (candidate < DateTime.Today)
+    {
+        candidate = NextOccurrence(template, candidate);
+        if (template.RepeatEndDate.HasValue && candidate > template.RepeatEndDate.Value.Date) return null;
+    }
+    return template.RepeatEndDate.HasValue && candidate > template.RepeatEndDate.Value.Date ? null : candidate;
 }
 DateTime NextOccurrence(TaskTemplate template, DateTime after)
 {
@@ -226,7 +230,7 @@ app.MapPost("/api/templates", (SaveTaskTemplate request, string? user) =>
         return Results.BadRequest("Укажите название шаблона и название задачи.");
     if (request.DueDays < 1 || request.DueDays > 3650)
         return Results.BadRequest("Типовой срок должен быть от 1 до 3650 дней.");
-    if (request.RepeatEnabled && (request.RepeatStart == default || !new[] { "calendar", "interval" }.Contains(request.RepeatMode) || (request.RepeatMode == "interval" && (request.IntervalDays < 1 || request.IntervalDays > 3650)) || (request.RepeatMode == "calendar" && !new[] { "monthly", "quarterly", "yearly" }.Contains(request.RepeatFrequency))))
+    if (request.RepeatEnabled && (request.RepeatStart == default || (request.RepeatEndDate.HasValue && request.RepeatEndDate.Value.Date < request.RepeatStart.Date) || request.MaxOccurrences < 0 || request.MaxOccurrences > 10000 || !new[] { "calendar", "interval" }.Contains(request.RepeatMode) || (request.RepeatMode == "interval" && (request.IntervalDays < 1 || request.IntervalDays > 3650)) || (request.RepeatMode == "calendar" && !new[] { "monthly", "quarterly", "yearly" }.Contains(request.RepeatFrequency))))
         return Results.BadRequest("Проверьте параметры повторения.");
     if (!taskCategories.Contains(request.Category) || !taskPriorities.Contains(request.Priority))
         return Results.BadRequest("Выберите допустимые категорию и приоритет.");
@@ -241,7 +245,8 @@ app.MapPost("/api/templates", (SaveTaskTemplate request, string? user) =>
         RepeatEnabled = request.RepeatEnabled, RepeatMode = request.RepeatMode, RepeatFrequency = request.RepeatFrequency,
         RepeatStart = request.RepeatStart == default ? DateTime.Today : request.RepeatStart.Date, IntervalDays = request.IntervalDays,
         RepeatEndDate = request.RepeatEndDate?.Date, MaxOccurrences = request.MaxOccurrences,
-        NextRun = request.RepeatEnabled ? FirstFutureOccurrence(new TaskTemplate { RepeatMode = request.RepeatMode, RepeatFrequency = request.RepeatFrequency, RepeatStart = request.RepeatStart, IntervalDays = request.IntervalDays }) : null
+        NextRun = request.RepeatEnabled ? FirstFutureOccurrence(new TaskTemplate { RepeatMode = request.RepeatMode, RepeatFrequency = request.RepeatFrequency, RepeatStart = request.RepeatStart, IntervalDays = request.IntervalDays, RepeatEndDate = request.RepeatEndDate }) : null,
+        RepeatCompleted = request.RepeatEnabled && request.RepeatEndDate.HasValue && FirstFutureOccurrence(new TaskTemplate { RepeatMode = request.RepeatMode, RepeatFrequency = request.RepeatFrequency, RepeatStart = request.RepeatStart, IntervalDays = request.IntervalDays, RepeatEndDate = request.RepeatEndDate }) == null
     };
     templates.Add(template);
     SaveTemplates();
@@ -258,7 +263,7 @@ app.MapPut("/api/templates/{id:guid}", (Guid id, SaveTaskTemplate request, strin
         return Results.BadRequest("Типовой срок должен быть от 1 до 3650 дней.");
     if (!taskCategories.Contains(request.Category) || !taskPriorities.Contains(request.Priority))
         return Results.BadRequest("Выберите допустимые категорию и приоритет.");
-    if (request.RepeatEnabled && (request.RepeatStart == default || !new[] { "calendar", "interval" }.Contains(request.RepeatMode) || (request.RepeatMode == "interval" && (request.IntervalDays < 1 || request.IntervalDays > 3650)) || (request.RepeatMode == "calendar" && !new[] { "monthly", "quarterly", "yearly" }.Contains(request.RepeatFrequency))))
+    if (request.RepeatEnabled && (request.RepeatStart == default || (request.RepeatEndDate.HasValue && request.RepeatEndDate.Value.Date < request.RepeatStart.Date) || request.MaxOccurrences < 0 || request.MaxOccurrences > 10000 || !new[] { "calendar", "interval" }.Contains(request.RepeatMode) || (request.RepeatMode == "interval" && (request.IntervalDays < 1 || request.IntervalDays > 3650)) || (request.RepeatMode == "calendar" && !new[] { "monthly", "quarterly", "yearly" }.Contains(request.RepeatFrequency))))
         return Results.BadRequest("Проверьте параметры повторения.");
     if (request.RepeatEnabled && (request.Assignees == null || !request.Assignees.Any(login => users.Any(u => u.Login == login && u.Role == "specialist"))))
         return Results.BadRequest("Для повторяющегося шаблона выберите хотя бы одного исполнителя.");
@@ -277,7 +282,7 @@ app.MapPut("/api/templates/{id:guid}", (Guid id, SaveTaskTemplate request, strin
     template.RepeatEndDate = request.RepeatEndDate?.Date;
     template.MaxOccurrences = request.MaxOccurrences;
     if (!template.RepeatEnabled) { template.NextRun = null; template.RepeatPaused = false; template.RepeatStopped = false; template.RepeatCompleted = false; }
-    else if (recurrenceChanged) { template.RepeatPaused = false; template.RepeatStopped = false; template.RepeatCompleted = false; template.OccurrencesCreated = 0; template.RecurrenceHistory.Clear(); template.LastRun = null; template.NextRun = FirstFutureOccurrence(template); }
+    else if (recurrenceChanged) { template.RepeatPaused = false; template.RepeatStopped = false; template.RepeatCompleted = false; template.OccurrencesCreated = 0; template.RecurrenceHistory.Clear(); template.LastRun = null; template.NextRun = FirstFutureOccurrence(template); template.RepeatCompleted = template.NextRun == null; }
     template.Assignees = (request.Assignees ?? new List<string>()).Distinct()
         .Where(login => users.Any(u => u.Login == login && u.Role == "specialist")).ToList();
     template.Updated = DateTime.Now;
