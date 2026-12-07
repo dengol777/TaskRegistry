@@ -249,3 +249,13 @@
 .template-repeat-status.muted{color:#8793a0}
 .template-card-actions{align-items:center}
 @media(max-width:760px){.recurrence-grid{grid-template-columns:1fr}}
+
+
+/* Управление расписанием повторяющихся задач */
+.template-recurrence-history{margin-top:10px;padding:9px 10px;border:1px solid #edf1f4;border-radius:8px;background:#fafcfd;font-size:10px;color:#657689}
+.template-recurrence-history>strong{display:block;margin-bottom:5px;color:#40566a;font-size:11px}
+.template-recurrence-history ul{display:grid;gap:4px;margin:0;padding:0;list-style:none}
+.template-recurrence-history li{display:flex;justify-content:space-between;gap:10px;line-height:1.4}
+.template-recurrence-history li span:first-child{flex:0 0 auto;color:#8793a0;font-variant-numeric:tabular-nums}
+.template-recurrence-history li span:last-child{text-align:right;overflow-wrap:anywhere}
+.template-card-actions .button{white-space:normal}
