@@ -531,6 +531,8 @@ app.MapPost("/api/tasks/{id:guid}/cancel", (Guid id, CancelTaskRequest request, 
     task.CancelledAt = DateTime.Now;
     task.CancelledBy = current.Login;
     task.CancellationReason = string.IsNullOrWhiteSpace(request.Reason) ? "Не указана" : request.Reason.Trim();
+    foreach (var extension in task.Extensions.Where(x => x.State == "Ожидает решения"))
+        extension.State = "Отменено: задача отменена";
     AddEvent(task, "cancelled", current.Login, $"Задача отменена. Причина: {task.CancellationReason}");
     foreach (var login in task.Assignees)
         Notify(task, login, "Задача отменена", $"Руководитель отменил задачу №{task.No}: {task.Title}. Причина: {task.CancellationReason}");
