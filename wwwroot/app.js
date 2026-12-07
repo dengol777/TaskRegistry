@@ -488,7 +488,7 @@ function renderTasks(){
 function renderTask(task){
   const manager=current==="manager",done=isTaskDone(task),review=hasPendingReview(task),overdue=!done&&!review&&taskOverdue(task);
   const cancelled=!!task.isCancelled;
-  const status=cancelled?"Отменена":done?"Завершена":review?"На проверке":overdue?"Просрочена":overdue?"Просрочена":"В работе";
+  const status=cancelled?"Отменена":done?"Завершена":review?"На проверке":overdue?"Просрочена":"В работе";
   const statusClass=cancelled||overdue?"danger":done?"ok":review?"warn":"";
   const people=task.assignees.map(login=>{
     const ownDue=(task.dueBy||{})[login]||task.due,isSubmitted=ownSubmitted(task,login),isAccepted=ownAccepted(task,login),isReturned=ownReturned(task,login),pending=pendingFor(task,login),last=latestFor(task,login),late=isOverdue(task,login);
