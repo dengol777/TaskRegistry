@@ -144,14 +144,14 @@
 
     <section id="registry-panel" class="panel registry-panel">
     <section id="form" class="create-panel" hidden>
-      <div class="section-heading"><div><div class="eyebrow">НОВОЕ ПОРУЧЕНИЕ</div><h2>Поставить задачу</h2></div><span class="section-icon" aria-hidden="true">＋</span></div>
+      <div class="section-heading"><div><div class="eyebrow">НОВОЕ ПОРУЧЕНИЕ</div><h2 id="create-heading">Поставить задачу</h2></div><span class="section-icon" aria-hidden="true">＋</span></div>
       <form id="create" class="create-form">
         <label class="field field-wide">Название задачи<input id="title" placeholder="Например: подготовить отчёт по охране труда" required maxlength="180"></label>
         <label class="field field-wide">Описание и ожидаемый результат<textarea id="desc" placeholder="Укажите содержание поручения, необходимые действия и результат"></textarea></label>
         <label class="field">Категория<select id="category" required></select></label>
         <label class="field">Приоритет<select id="priority" required></select></label>
         <label class="field">Первоначальный срок<input id="due" type="date" required></label>
-        <div class="field field-wide"><span>Ответственные специалисты</span><div id="assignee-fields" class="assignee-fields"><div class="assignee-row"><select class="assignee-select" required aria-label="Исполнитель"></select></div></div><div class="assignee-controls"><button id="add-assignee" class="button secondary" type="button">＋ Добавить исполнителя</button><span class="field-help">Можно назначить одного или нескольких специалистов. Каждый исполнитель выбирается в отдельном поле.</span></div></div>
+        <div class="field field-wide"><span>Ответственные специалисты</span><div id="assignee-fields" class="assignee-fields"><div class="assignee-row"><select class="assignee-select" required aria-label="Исполнитель"></select></div></div><div class="assignee-controls"><button id="add-assignee" class="button secondary" type="button">＋ Добавить исполнителя</button><span class="field-help">Можно назначить одного или нескольких специалистов. Каждый исполнитель выбирается в отдельном поле.</span></div><div id="edit-due-fields" class="edit-due-fields" hidden></div></div>
         <div class="form-actions"><button class="button primary" type="submit">Создать задачу</button><button id="save-as-template" class="button secondary" type="button">Сохранить как шаблон</button><button id="cancel-create" class="button secondary" type="button">Отмена</button><span class="form-note">Срок каждого исполнителя впоследствии можно продлить отдельно.</span></div>
       </form>
     </section>
@@ -167,7 +167,7 @@
       </div>
       <div class="toolbar">
         <label class="search-box"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Поиск по задачам и исполнителям" autocomplete="off"></label>
-        <label class="filter-label">Показать<select id="filter"><option value="active">Активные</option><option value="review">На проверке</option><option value="overdue">Просроченные</option><option value="done">Завершённые</option><option value="all">Все задачи</option></select></label>
+        <label class="filter-label">Показать<select id="filter"><option value="active">Активные</option><option value="review">На проверке</option><option value="overdue">Просроченные</option><option value="done">Завершённые</option><option value="cancelled">Отменённые</option><option value="all">Все задачи</option></select></label>
         <label class="filter-label manager-filter" id="assignee-filter-wrap">Исполнитель<select id="assignee-filter"><option value="all">Все специалисты</option></select></label>
         <label class="filter-label">Категория<select id="category-filter"><option value="all">Все категории</option></select></label>
         <label class="filter-label">Приоритет<select id="priority-filter"><option value="all">Все приоритеты</option></select></label>
