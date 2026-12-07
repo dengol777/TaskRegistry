@@ -82,6 +82,12 @@ void Save() => File.WriteAllText(dbPath, JsonSerializer.Serialize(tasks, jsonOpt
 void SaveNotifications() => File.WriteAllText(notificationsPath, JsonSerializer.Serialize(notifications, jsonOptions));
 void SaveTemplates() => File.WriteAllText(templatesPath, JsonSerializer.Serialize(templates, jsonOptions));
 
+DateTime FirstFutureOccurrence(TaskTemplate template)
+{
+    var candidate = template.RepeatStart.Date;
+    while (candidate < DateTime.Today) candidate = NextOccurrence(template, candidate);
+    return candidate;
+}
 DateTime NextOccurrence(TaskTemplate template, DateTime after)
 {
     if (template.RepeatMode == "interval") return after.Date.AddDays(Math.Clamp(template.IntervalDays, 1, 3650));
@@ -201,7 +207,7 @@ app.MapPost("/api/templates", (SaveTaskTemplate request, string? user) =>
         DueDays = request.DueDays, Assignees = assignees, Created = DateTime.Now, Updated = DateTime.Now,
         RepeatEnabled = request.RepeatEnabled, RepeatMode = request.RepeatMode, RepeatFrequency = request.RepeatFrequency,
         RepeatStart = request.RepeatStart == default ? DateTime.Today : request.RepeatStart.Date, IntervalDays = request.IntervalDays,
-        NextRun = request.RepeatEnabled ? (request.RepeatStart.Date < DateTime.Today ? NextOccurrence(new TaskTemplate { RepeatMode = request.RepeatMode, RepeatFrequency = request.RepeatFrequency, RepeatStart = request.RepeatStart, IntervalDays = request.IntervalDays }, DateTime.Today) : request.RepeatStart.Date) : null
+        NextRun = request.RepeatEnabled ? FirstFutureOccurrence(new TaskTemplate { RepeatMode = request.RepeatMode, RepeatFrequency = request.RepeatFrequency, RepeatStart = request.RepeatStart, IntervalDays = request.IntervalDays }) : null
     };
     templates.Add(template);
     SaveTemplates();
@@ -235,7 +241,7 @@ app.MapPut("/api/templates/{id:guid}", (Guid id, SaveTaskTemplate request, strin
     template.RepeatStart = request.RepeatStart == default ? DateTime.Today : request.RepeatStart.Date;
     template.IntervalDays = request.IntervalDays;
     if (!template.RepeatEnabled) { template.NextRun = null; template.RepeatPaused = false; }
-    else if (recurrenceChanged) { template.RepeatPaused = false; template.LastRun = null; template.NextRun = template.RepeatStart < DateTime.Today ? NextOccurrence(template, DateTime.Today) : template.RepeatStart; }
+    else if (recurrenceChanged) { template.RepeatPaused = false; template.LastRun = null; template.NextRun = FirstFutureOccurrence(template); }
     template.Assignees = (request.Assignees ?? new List<string>()).Distinct()
         .Where(login => users.Any(u => u.Login == login && u.Role == "specialist")).ToList();
     template.Updated = DateTime.Now;
