@@ -234,3 +234,18 @@
 @media(max-width:850px){.calendar-day{min-height:105px;padding:4px}.calendar-event{padding:4px}.calendar-event-title{font-size:9px}.calendar-event-assignee{font-size:8px}}
 @media(max-width:600px){.calendar-panel{padding:13px 9px}.calendar-filters{grid-template-columns:1fr;padding:9px}.calendar-summary{gap:6px}.calendar-summary-card{padding:8px}.calendar-summary-card span{font-size:9px}.calendar-summary-card strong{font-size:18px}.calendar-toolbar{align-items:flex-start}.calendar-month-controls{gap:5px}.calendar-month-controls h3{min-width:135px;font-size:14px}.calendar-toolbar>.button{padding:8px 10px;min-height:36px;font-size:11px}.calendar-weekdays span{font-size:9px;padding:7px 2px}.calendar-day{min-height:76px;padding:3px 2px}.calendar-day-number{width:20px;height:20px;font-size:10px;margin-bottom:3px}.calendar-day-events{gap:2px}.calendar-event{padding:3px 2px;border-left-width:2px}.calendar-event-title{font-size:8px;line-height:1.15}.calendar-event-assignee{display:none}.calendar-more{font-size:8px;padding:1px}.calendar-legend{gap:8px;font-size:9px}}
 @media(max-width:390px){.calendar-month-controls h3{min-width:115px;font-size:13px}.calendar-month-controls .button{min-width:32px;padding:5px 8px}.calendar-day{min-height:66px}}
+
+/* Повторяющиеся задачи */
+.recurrence-settings{padding:13px;border:1px solid var(--line);border-radius:9px;background:#fff}
+.recurrence-enable{display:flex;align-items:flex-start;gap:10px;cursor:pointer}
+.recurrence-enable input{width:17px;min-height:17px;margin:2px 0 0}
+.recurrence-enable span{display:grid;gap:3px}
+.recurrence-enable strong{font-size:12px;color:#30465a}
+.recurrence-enable small,.field-help{font-size:11px;color:#718092;line-height:1.45}
+.recurrence-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px;padding-top:13px;border-top:1px solid #e8edf1}
+.recurrence-grid[hidden]{display:none}
+.template-repeat-status{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;font-size:11px;color:#39734d}
+.template-repeat-status strong{font-weight:700}
+.template-repeat-status.muted{color:#8793a0}
+.template-card-actions{align-items:center}
+@media(max-width:760px){.recurrence-grid{grid-template-columns:1fr}}
