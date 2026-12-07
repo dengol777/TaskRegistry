@@ -546,6 +546,7 @@ app.MapPost("/api/tasks/{id:guid}/acknowledge", (Guid id, string? user) =>
     var current = User(user);
     var task = tasks.FirstOrDefault(x => x.Id == id);
     if (task == null) return Results.NotFound();
+    if (task.IsCancelled) return Results.BadRequest("Задача отменена. Действия по ней недоступны.");
     if (current.Role != "specialist" || !task.Assignees.Contains(current.Login)) return Results.Forbid();
     if (task.Accepted.Contains(current.Login) || task.Submitted.Contains(current.Login))
         return Results.BadRequest("По этой задаче уже передан или принят результат.");
@@ -565,6 +566,7 @@ app.MapPost("/api/tasks/{id:guid}/complete", async (Guid id, HttpRequest httpReq
     var task = tasks.FirstOrDefault(x => x.Id == id);
     var current = User(user);
     if (task == null) return Results.NotFound();
+    if (task.IsCancelled) return Results.BadRequest("Задача отменена. Действия по ней недоступны.");
     if (!task.Assignees.Contains(current.Login) || current.Role != "specialist") return Results.Forbid();
     if (!task.Acknowledged.Contains(current.Login)) return Results.BadRequest("Сначала подтвердите получение задачи кнопкой «Принять к исполнению».");
     if (task.Accepted.Contains(current.Login)) return Results.BadRequest("Руководитель уже принял выполнение этой задачи.");
@@ -631,6 +633,7 @@ app.MapPost("/api/tasks/{id:guid}/accept/{login}", (Guid id, string login, strin
     if (User(user).Role != "manager") return Results.Forbid();
     var task = tasks.FirstOrDefault(x => x.Id == id);
     if (task == null) return Results.NotFound();
+    if (task.IsCancelled) return Results.BadRequest("Задача отменена. Действия по ней недоступны.");
     if (!task.Assignees.Contains(login) || !task.Submitted.Contains(login)) return Results.BadRequest("Нет результата этого специалиста, ожидающего проверки.");
     task.Submitted.Remove(login);
     task.Returned.Remove(login);
@@ -647,6 +650,7 @@ app.MapPost("/api/tasks/{id:guid}/return/{login}", (Guid id, string login, Revie
     if (User(user).Role != "manager") return Results.Forbid();
     var task = tasks.FirstOrDefault(x => x.Id == id);
     if (task == null) return Results.NotFound();
+    if (task.IsCancelled) return Results.BadRequest("Задача отменена. Действия по ней недоступны.");
     if (!task.Assignees.Contains(login) || !task.Submitted.Contains(login)) return Results.BadRequest("Нет результата этого специалиста, ожидающего проверки.");
     task.Submitted.Remove(login);
     task.Accepted.Remove(login);
@@ -664,6 +668,7 @@ app.MapPost("/api/tasks/{id:guid}/extend", (Guid id, ExtendRequest request, stri
     var task = tasks.FirstOrDefault(x => x.Id == id);
     var current = User(user);
     if (task == null) return Results.NotFound();
+    if (task.IsCancelled) return Results.BadRequest("Задача отменена. Действия по ней недоступны.");
     if (!task.Assignees.Contains(current.Login) || current.Role != "specialist") return Results.Forbid();
     if (request.Date == default) return Results.BadRequest("Укажите новую дату.");
     if (task.Submitted.Contains(current.Login) || task.Accepted.Contains(current.Login)) return Results.BadRequest("Нельзя менять срок после передачи результата на проверку или его принятия.");
@@ -693,6 +698,7 @@ app.MapPost("/api/tasks/{id:guid}/decision/{login}", (Guid id, string login, Dec
     if (User(user).Role != "manager") return Results.Forbid();
     var task = tasks.FirstOrDefault(x => x.Id == id);
     if (task == null) return Results.NotFound();
+    if (task.IsCancelled) return Results.BadRequest("Задача отменена. Действия по ней недоступны.");
     var extension = task.Extensions.LastOrDefault(x => x.By == login && x.State == "Ожидает решения");
     if (extension == null) return Results.NotFound("Ожидающий запрос этого специалиста не найден.");
     if (request.Approve)
