@@ -369,7 +369,7 @@ app.MapGet("/api/tasks", (string? user) =>
 {
     var current = User(user);
     var visible = tasks.OrderByDescending(x => x.Created)
-        .Where(t => current.Role == "manager" || t.Assignees.Contains(current.Login));
+        .Where(t => current.Role == "manager" || (!t.IsCancelled && t.Assignees.Contains(current.Login)));
 
     // Специалист получает только собственную часть задачи: без сроков,
     // запросов, отметок и истории других исполнителей.
@@ -430,6 +430,112 @@ app.MapPost("/api/tasks", (CreateTask request, string? user) =>
     tasks.Add(task);
     Save();
     Mail(task, "Новая задача", "Письмо в тестовом режиме записано как событие; Exchange не подключён.");
+    return Results.Ok(task);
+});
+
+app.MapPut("/api/tasks/{id:guid}", (Guid id, EditTask request, string? user) =>
+{
+    var current = User(user);
+    if (current.Role != "manager") return Results.Forbid();
+    var task = tasks.FirstOrDefault(x => x.Id == id);
+    if (task == null) return Results.NotFound();
+    if (task.CreatedBy != current.Login) return Results.Forbid();
+    if (task.IsCancelled) return Results.BadRequest("Отменённую задачу нельзя редактировать.");
+    if (task.Assignees.Count > 0 && task.Assignees.All(x => task.Accepted.Contains(x)))
+        return Results.BadRequest("Завершённую задачу нельзя редактировать.");
+    if (string.IsNullOrWhiteSpace(request.Title) || request.Due == default)
+        return Results.BadRequest("Укажите название и срок выполнения.");
+    if (!taskCategories.Contains(request.Category) || !taskPriorities.Contains(request.Priority))
+        return Results.BadRequest("Выберите допустимые категорию и приоритет.");
+
+    var assignees = (request.Assignees ?? new List<string>()).Distinct()
+        .Where(login => users.Any(u => u.Login == login && u.Role == "specialist")).ToList();
+    if (assignees.Count == 0) return Results.BadRequest("Выберите хотя бы одного специалиста.");
+
+    var previousAssignees = task.Assignees.ToList();
+    var added = assignees.Except(previousAssignees).ToList();
+    var removed = previousAssignees.Except(assignees).ToList();
+    var changes = new List<string>();
+    if (task.Title != request.Title.Trim()) changes.Add("изменено название");
+    if (task.Description != (request.Description ?? "")) changes.Add("изменено описание");
+    if (task.Category != request.Category) changes.Add("изменена категория");
+    if (task.Priority != request.Priority) changes.Add("изменён приоритет");
+
+    foreach (var login in removed)
+    {
+        foreach (var extension in task.Extensions.Where(x => x.By == login && x.State == "Ожидает решения"))
+            extension.State = "Отозвано: исполнитель снят с задачи";
+        Notify(task, login, "Вы сняты с задачи", $"Руководитель снял вас с задачи №{task.No}: {task.Title}");
+        AddEvent(task, "assignee-removed", current.Login, $"Исполнитель {DisplayName(login)} снят с задачи", login);
+    }
+    foreach (var login in added)
+    {
+        task.Acknowledged.Remove(login);
+        task.Submitted.Remove(login);
+        task.Accepted.Remove(login);
+        task.Returned.Remove(login);
+        task.ReviewNotes.Remove(login);
+        AddEvent(task, "assigned", current.Login, $"Назначен исполнитель: {DisplayName(login)}", login);
+        Notify(task, login, "Новая задача", $"Вам назначена задача №{task.No}: {request.Title.Trim()}");
+    }
+
+    var dueChanges = new List<string>();
+    foreach (var login in assignees)
+    {
+        var requestedDue = request.DueBy != null && request.DueBy.TryGetValue(login, out var individualDue) && individualDue != default
+            ? individualDue : request.Due;
+        var oldDue = task.DueBy.GetValueOrDefault(login, task.Due);
+        if (oldDue.Date != requestedDue.Date) dueChanges.Add($"{DisplayName(login)}: {oldDue:dd.MM.yyyy} → {requestedDue:dd.MM.yyyy}");
+        task.DueBy[login] = requestedDue;
+    }
+
+    if (dueChanges.Count > 0) changes.Add("изменены индивидуальные сроки");
+    if (added.Count > 0) changes.Add("добавлены исполнители: " + string.Join(", ", added.Select(DisplayName)));
+    if (removed.Count > 0) changes.Add("сняты исполнители: " + string.Join(", ", removed.Select(DisplayName)));
+
+    task.Title = request.Title.Trim();
+    task.Description = request.Description ?? "";
+    task.Category = request.Category!;
+    task.Priority = request.Priority!;
+    task.Due = request.Due;
+    task.Assignees = assignees;
+
+    var changeDescription = changes.Count == 0 ? "Руководитель проверил и сохранил параметры задачи без изменений" : "Руководитель изменил задачу: " + string.Join("; ", changes);
+    if (dueChanges.Count > 0) changeDescription += ". Новые сроки: " + string.Join("; ", dueChanges);
+    AddEvent(task, "edited", current.Login, changeDescription);
+
+    foreach (var login in assignees.Except(added))
+    {
+        var changedForPerson = changes.Count > 0;
+        if (changedForPerson)
+            Notify(task, login, "Задача изменена", $"Руководитель обновил задачу №{task.No}: {task.Title}. Проверьте описание и срок выполнения.");
+    }
+
+    Save();
+    Mail(task, "Задача изменена", changeDescription, assignees);
+    return Results.Ok(task);
+});
+
+app.MapPost("/api/tasks/{id:guid}/cancel", (Guid id, CancelTaskRequest request, string? user) =>
+{
+    var current = User(user);
+    if (current.Role != "manager") return Results.Forbid();
+    var task = tasks.FirstOrDefault(x => x.Id == id);
+    if (task == null) return Results.NotFound();
+    if (task.CreatedBy != current.Login) return Results.Forbid();
+    if (task.IsCancelled) return Results.BadRequest("Задача уже отменена.");
+    if (task.Assignees.Count > 0 && task.Assignees.All(x => task.Accepted.Contains(x)))
+        return Results.BadRequest("Завершённую задачу нельзя отменить.");
+
+    task.IsCancelled = true;
+    task.CancelledAt = DateTime.Now;
+    task.CancelledBy = current.Login;
+    task.CancellationReason = string.IsNullOrWhiteSpace(request.Reason) ? "Не указана" : request.Reason.Trim();
+    AddEvent(task, "cancelled", current.Login, $"Задача отменена. Причина: {task.CancellationReason}");
+    foreach (var login in task.Assignees)
+        Notify(task, login, "Задача отменена", $"Руководитель отменил задачу №{task.No}: {task.Title}. Причина: {task.CancellationReason}");
+    Save();
+    Mail(task, "Задача отменена", $"Причина отмены: {task.CancellationReason}");
     return Results.Ok(task);
 });
 
@@ -658,7 +764,7 @@ AnalyticsReport BuildAnalytics(DateTime? from, DateTime? to, string? assignee, s
     var today = DateTime.Today;
     var periodFrom = from?.Date ?? new DateTime(today.Year, today.Month, 1);
     var periodTo = to?.Date ?? today;
-    var selected = tasks.Where(t => t.Created.Date >= periodFrom && t.Created.Date <= periodTo).ToList();
+    var selected = tasks.Where(t => !t.IsCancelled && t.Created.Date >= periodFrom && t.Created.Date <= periodTo).ToList();
     if (!string.IsNullOrWhiteSpace(assignee) && assignee != "all")
         selected = selected.Where(t => t.Assignees.Contains(assignee)).ToList();
     if (!string.IsNullOrWhiteSpace(category) && category != "all")
@@ -1009,6 +1115,8 @@ byte[] BuildExcel(AnalyticsReport report)
 
 record UserInfo(string Login, string Name, string Email, string Role);
 record CreateTask(string Title, string? Description, DateTime Due, List<string> Assignees, string? Category = null, string? Priority = null);
+record EditTask(string Title, string? Description, DateTime Due, List<string>? Assignees, string? Category = null, string? Priority = null, Dictionary<string, DateTime>? DueBy = null);
+record CancelTaskRequest(string? Reason);
 record SaveTaskTemplate(string Name, string Title, string? Description, string? Category, string? Priority, int DueDays, List<string>? Assignees, bool RepeatEnabled = false, string RepeatMode = "calendar", string RepeatFrequency = "monthly", DateTime RepeatStart = default, int IntervalDays = 30, DateTime? RepeatEndDate = null, int MaxOccurrences = 0);
 class TaskTemplate
 {
@@ -1064,6 +1172,10 @@ class TaskItem
 {
     public Guid Id { get; set; }
     public string? RecurrenceKey { get; set; }
+    public bool IsCancelled { get; set; }
+    public DateTime? CancelledAt { get; set; }
+    public string? CancelledBy { get; set; }
+    public string? CancellationReason { get; set; }
     public int No { get; set; }
     public string Title { get; set; } = "";
     public string Description { get; set; } = "";
@@ -1088,7 +1200,7 @@ class TaskItem
     public LegacyExtension? Extension { get; set; }
     public List<string> History { get; set; } = new();
     public List<TaskEvent> Events { get; set; } = new();
-    public string Status => Assignees.Count > 0 && Assignees.All(x => Accepted.Contains(x)) ? "Выполнена" : "В работе";
+    public string Status => IsCancelled ? "Отменена" : Assignees.Count > 0 && Assignees.All(x => Accepted.Contains(x)) ? "Выполнена" : "В работе";
 }
 class ExtensionRequest
 {
