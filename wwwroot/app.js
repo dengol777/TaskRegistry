@@ -70,7 +70,7 @@ async function loadTemplates(){
       const assigned=(t.assignees||[]).map(name).join(", ");
       const terminal=t.repeatStopped||t.repeatCompleted;
       const repeatLabel=t.repeatStopped?"Расписание остановлено":t.repeatCompleted?"Расписание завершено":t.repeatPaused?"Повторение приостановлено":"Повторение включено";
-      const repeatInfo=t.repeatEnabled?'<div class="template-repeat-status ${terminal?"muted":""}"><strong>${repeatLabel}</strong><span>Следующее создание: ${t.nextRun?date(t.nextRun):"не назначено"}</span><span>Создано: ${t.occurrencesCreated||0} ${t.maxOccurrences>0?"из "+t.maxOccurrences:""}</span>${t.repeatEndDate?"<span>До: "+date(t.repeatEndDate)+"</span>":""}</div>':'<div class="template-repeat-status muted">Автоматическое повторение выключено</div>';
+      const repeatInfo=t.repeatEnabled?'<div class="template-repeat-status '+(terminal?"muted":"")+'"><strong>'+repeatLabel+'</strong><span>Следующее создание: '+(t.nextRun?date(t.nextRun):"не назначено")+'</span><span>Создано: '+(t.occurrencesCreated||0)+(t.maxOccurrences>0?" из "+t.maxOccurrences:"")+'</span>'+(t.repeatEndDate?'<span>До: '+date(t.repeatEndDate)+'</span>':"")+'</div>':'<div class="template-repeat-status muted">Автоматическое повторение выключено</div>';
       const history=(t.recurrenceHistory||[]).slice(-5).reverse();
       const historyHtml=history.length?'<div class="template-recurrence-history"><strong>История повторений</strong><ul>'+history.map(h=>'<li><span>'+date(h.scheduledFor)+'</span><span>'+(h.action==="created"?"Создана задача №"+(h.taskNo||""):h.action==="skipped"?"Пропущено":h.action==="stopped"?"Остановлено":"Событие")+'</span></li>').join("")+'</ul></div>':"";
       const active=t.repeatEnabled&&!terminal;
