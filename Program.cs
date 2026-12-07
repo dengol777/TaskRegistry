@@ -326,7 +326,7 @@ app.MapPost("/api/templates/{id:guid}/recurrence/toggle", (Guid id, string? user
     if (User(user).Role != "manager") return Results.Forbid();
     var template = templates.FirstOrDefault(x => x.Id == id);
     if (template == null) return Results.NotFound();
-    if (!template.RepeatEnabled) return Results.BadRequest("Сначала настройте повторение в параметрах шаблона.");
+    if (!template.RepeatEnabled || template.RepeatStopped || template.RepeatCompleted) return Results.BadRequest("Это расписание уже остановлено или завершено.");
     template.RepeatPaused = !template.RepeatPaused;
     template.Updated = DateTime.Now;
     SaveTemplates();
