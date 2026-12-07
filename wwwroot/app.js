@@ -1,5 +1,5 @@
 ﻿const $=id=>document.getElementById(id);
-let current="manager",users=[],allTasks=[],notificationItems=[],templates=[],managerTab="registry",editingTemplateId=null,calendarViewDate=new Date();
+let current="manager",users=[],allTasks=[],notificationItems=[],templates=[],managerTab="registry",editingTemplateId=null,editingTaskId=null,calendarViewDate=new Date();
 const ruDate=new Intl.DateTimeFormat("ru-RU",{day:"2-digit",month:"long",year:"numeric"});
 const taskCategories=["Организация охраны труда","Обучение и инструктажи","Медицинские осмотры","Средства индивидуальной защиты","Специальная оценка условий труда","Производственный контроль и проверки","Расследование происшествий","Документация и отчётность","Прочее"];
 const taskPriorities=["Низкий","Обычный","Высокий","Критический"];
@@ -27,6 +27,28 @@ function setAssigneeValues(values=[]){
   refreshAssigneeFields();
 }
 function localIsoDate(value){const d=value instanceof Date?value:new Date(value);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
+function openTaskEditor(task){
+  if(current!=="manager"||task.isCancelled||isTaskDone(task))return;
+  editingTaskId=task.id;
+  $("form").hidden=false;$("show-create").hidden=true;
+  $("create-heading").textContent="Редактировать задачу №"+task.no;
+  $("create").querySelector('button[type="submit"]').textContent="Сохранить изменения";
+  $("title").value=task.title||"";$("desc").value=task.description||"";
+  $("category").value=task.category||"Прочее";$("priority").value=task.priority||"Обычный";
+  $("due").value=String(task.due||"").slice(0,10);
+  setAssigneeValues(task.assignees||[]);
+  $("edit-due-fields").innerHTML=(task.assignees||[]).map(login=>{
+    const due=(task.dueBy||{})[login]||task.due;
+    return '<label class="field edit-due-item">'+safe(name(login))+'<input type="date" data-edit-due="'+safe(login)+'" value="'+String(due||"").slice(0,10)+'" required></label>';
+  }).join("");
+  $("edit-due-fields").hidden=false;
+  $("form").scrollIntoView({behavior:"smooth",block:"start"});$("title").focus();
+}
+function resetTaskEditor(){
+  editingTaskId=null;$("edit-due-fields").hidden=true;$("edit-due-fields").innerHTML="";
+  $("create-heading").textContent="Поставить задачу";
+  $("create").querySelector('button[type="submit"]').textContent="Создать задачу";
+}
 function renderTemplateAssignees(selected=[]){
   $("template-assignees").innerHTML=users.filter(u=>u.role==="specialist").map(u=>'<label class="template-assignee"><input type="checkbox" value="'+safe(u.login)+'" '+(selected.includes(u.login)?"checked":"")+'><span>'+safe(u.name)+'</span></label>').join("");
 }
@@ -105,7 +127,7 @@ function hasPendingReview(task){return current==="manager"?(task.assignees||[]).
 function pendingFor(task,login){return [...(task.extensions||[])].reverse().find(x=>x.by===login&&x.state==="Ожидает решения");}
 function latestFor(task,login){return [...(task.extensions||[])].reverse().find(x=>x.by===login);}
 function taskOverdue(task){return (task.assignees||[]).some(login=>isOverdue(task,login));}
-function updateStats(tasks){const done=tasks.filter(isTaskDone).length;const review=tasks.filter(t=>!isTaskDone(t)&&hasPendingReview(t)).length;const overdue=tasks.filter(t=>!isTaskDone(t)&&!hasPendingReview(t)&&taskOverdue(t)).length;const active=tasks.length-done-review-overdue;$("stat-total").textContent=tasks.length;$("stat-active").textContent=active;$("stat-review").textContent=review;$("stat-overdue").textContent=overdue;$("stat-done").textContent=done;$("record-count").textContent=`${tasks.length} ${tasks.length===1?"задача":tasks.length>=2&&tasks.length<=4?"задачи":"задач"}`;}
+function updateStats(tasks){tasks=tasks.filter(t=>!t.isCancelled);const done=tasks.filter(isTaskDone).length;const review=tasks.filter(t=>!isTaskDone(t)&&hasPendingReview(t)).length;const overdue=tasks.filter(t=>!isTaskDone(t)&&!hasPendingReview(t)&&taskOverdue(t)).length;const active=tasks.length-done-review-overdue;$("stat-total").textContent=tasks.length;$("stat-active").textContent=active;$("stat-review").textContent=review;$("stat-overdue").textContent=overdue;$("stat-done").textContent=done;$("record-count").textContent=`${tasks.length} ${tasks.length===1?"задача":tasks.length>=2&&tasks.length<=4?"задачи":"задач"}`;}
 async function init(){
   try{
     users=await(await fetch("/api/users")).json();
@@ -114,7 +136,7 @@ async function init(){
     $("user").onchange=()=>{current=$("user").value;managerTab="registry";$("notification-panel").hidden=true;$("notification-toggle").setAttribute("aria-expanded","false");draw();};
     $("home-link").onclick=()=>{
       managerTab="registry";
-      $("form").hidden=true;
+      $("form").hidden=true;resetTaskEditor();
       $("show-create").hidden=current!=="manager";
       $("template-quick-panel").hidden=true;
       $("template-form").hidden=true;
@@ -226,11 +248,20 @@ async function init(){
       applyTaskTemplate(template);
     };
     $("quick-template-close").onclick=()=>$("template-quick-panel").hidden=true;
-    $("show-create").onclick=()=>{$("form").hidden=false;$("show-create").hidden=true;$("title").focus();};
-    $("cancel-create").onclick=()=>{ $("form").hidden=true;$("show-create").hidden=false; };
+    $("show-create").onclick=()=>{resetTaskEditor();$("form").hidden=false;$("show-create").hidden=true;$("title").focus();};
+    $("cancel-create").onclick=()=>{$("form").hidden=true;$("show-create").hidden=false;resetTaskEditor();};
 
     $("today").textContent=ruDate.format(new Date());
-    $("create").onsubmit=async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{await api("/api/tasks",{method:"POST",body:JSON.stringify({title:$("title").value,description:$("desc").value,due:$("due").value,category:$("category").value,priority:$("priority").value,assignees:[...$("assignee-fields").querySelectorAll(".assignee-select")].map(o=>o.value).filter(Boolean)})});e.target.reset();$("category").value="Прочее";$("priority").value="Обычный";setAssigneeValues([]);$("form").hidden=true;$("show-create").hidden=false;$("filter").value="active";await draw();}catch(error){alert(error.message);}finally{button.disabled=false;}};
+    $("create").onsubmit=async e=>{
+      e.preventDefault();const button=$("create").querySelector('button[type="submit"]');button.disabled=true;
+      const assignees=[...$("assignee-fields").querySelectorAll(".assignee-select")].map(o=>o.value).filter(Boolean);
+      const dueBy=Object.fromEntries([...$("edit-due-fields").querySelectorAll("[data-edit-due]")].map(input=>[input.dataset.editDue,input.value]));
+      const payload={title:$("title").value,description:$("desc").value,due:$("due").value,category:$("category").value,priority:$("priority").value,assignees,dueBy};
+      try{
+        await api(editingTaskId?"/api/tasks/"+editingTaskId:"/api/tasks",{method:editingTaskId?"PUT":"POST",body:JSON.stringify(payload)});
+        e.target.reset();$("category").value="Прочее";$("priority").value="Обычный";setAssigneeValues([]);$("form").hidden=true;$("show-create").hidden=false;resetTaskEditor();$("filter").value="active";await draw();
+      }catch(error){alert(error.message);}finally{button.disabled=false;}
+    };
     ["search","filter","assignee-filter","category-filter","priority-filter"].forEach(id=>$(id).addEventListener(id==="search"?"input":"change",renderTasks));
     await draw();
   }catch(error){$("tasks").innerHTML=`<div class="empty-state">Не удалось загрузить приложение: ${safe(error.message)}</div>`;}
@@ -282,7 +313,7 @@ function setManagerTab(tab){
 }
 function calendarEntries(){
   const assignee=$("calendar-assignee").value,category=$("calendar-category").value,priority=$("calendar-priority").value;
-  return allTasks.flatMap(task=>(task.assignees||[]).filter(login=>assignee==="all"||login===assignee).map(login=>{
+  return allTasks.filter(task=>!task.isCancelled).flatMap(task=>(task.assignees||[]).filter(login=>assignee==="all"||login===assignee).map(login=>{
     const due=(task.dueBy||{})[login]||task.due;
     const status=ownAccepted(task,login)?"done":ownSubmitted(task,login)?"review":isOverdue(task,login)?"overdue":"active";
     return {task,login,dueKey:String(due||"").slice(0,10),status};
@@ -431,6 +462,9 @@ async function exportAnalytics(){
 function renderTasks(){
   const manager=current==="manager",term=$("search").value.trim().toLocaleLowerCase("ru-RU"),filter=$("filter").value,assignee=$("assignee-filter").value,category=$("category-filter").value,priority=$("priority-filter").value;
   let tasks=allTasks.filter(task=>{
+    const cancelled=!!task.isCancelled;
+    if(filter==="cancelled")return manager&&cancelled;
+    if(cancelled)return false;
     const done=isTaskDone(task),review=hasPendingReview(task),overdue=!done&&!review&&taskOverdue(task);
     if(filter==="active"&&(done||review))return false;
     if(filter==="review"){
@@ -453,8 +487,9 @@ function renderTasks(){
 }
 function renderTask(task){
   const manager=current==="manager",done=isTaskDone(task),review=hasPendingReview(task),overdue=!done&&!review&&taskOverdue(task);
-  const status=done?"Завершена":review?"На проверке":overdue?"Просрочена":"В работе";
-  const statusClass=done?"ok":review?"warn":overdue?"danger":"";
+  const cancelled=!!task.isCancelled;
+  const status=cancelled?"Отменена":done?"Завершена":review?"На проверке":overdue?"Просрочена":overdue?"Просрочена":"В работе";
+  const statusClass=cancelled||overdue?"danger":done?"ok":review?"warn":"";
   const people=task.assignees.map(login=>{
     const ownDue=(task.dueBy||{})[login]||task.due,isSubmitted=ownSubmitted(task,login),isAccepted=ownAccepted(task,login),isReturned=ownReturned(task,login),pending=pendingFor(task,login),last=latestFor(task,login),late=isOverdue(task,login);
     const acknowledged=(task.acknowledged||[]).includes(login);
@@ -481,12 +516,21 @@ function renderTask(task){
   }).join("");
   const overdueClass=overdue?"overdue-task":done?"completed-task":"";
   const tags=`<div class="task-tags"><span class="task-tag category-tag">${safe(task.category||"Прочее")}</span><span class="task-tag priority-${({ "Низкий":"low","Обычный":"normal","Высокий":"high","Критический":"critical" })[task.priority||"Обычный"]}">${safe(task.priority||"Обычный")} приоритет</span></div>`;
-  return `<article data-task-id="${task.id}" class="task ${overdueClass}"><div class="task-top"><div><h3><span class="task-number">№${task.no}</span>${safe(task.title)}</h3>${tags}</div><span class="task-status ${statusClass}">${status}</span></div>${task.description?`<p class="task-description">${safe(task.description)}</p>`:""}<div class="people-title">${manager?"Исполнители и контроль результатов":"Мой срок и состояние выполнения"}</div><div class="people-grid">${people}</div><div class="task-footer"><button class="button secondary history-toggle" type="button" data-action="history" data-id="${task.id}" aria-expanded="false">История задачи</button><span class="muted">Создана: ${date(task.created)}</span></div><div class="history-panel" id="history-${task.id}" hidden></div></article>`;
+  const managerActions=manager&&!done&&!cancelled?'<div class="task-manager-actions"><button class="button secondary" type="button" data-action="edit-task" data-id="'+task.id+'">Редактировать</button><button class="button reject" type="button" data-action="cancel-task" data-id="'+task.id+'">Отменить задачу</button></div>':"";
+  const cancelledNote=cancelled?'<div class="task-cancelled-note">Отменена: '+date(task.cancelledAt)+'. Причина: '+safe(task.cancellationReason||"Не указана")+'</div>':"";
+  return `<article data-task-id="${task.id}" class="task ${overdueClass} ${cancelled?"cancelled-task":""}"><div class="task-top"><div><h3><span class="task-number">№${task.no}</span>${safe(task.title)}</h3>${tags}</div><span class="task-status ${statusClass}">${status}</span></div>${task.description?`<p class="task-description">${safe(task.description)}</p>`:""}${cancelledNote}<div class="people-title">${manager?"Исполнители и контроль результатов":"Мой срок и состояние выполнения"}</div><div class="people-grid">${people}</div><div class="task-footer"><button class="button secondary history-toggle" type="button" data-action="history" data-id="${task.id}" aria-expanded="false">История задачи</button><span class="muted">Создана: ${date(task.created)}</span></div>${managerActions}<div class="history-panel" id="history-${task.id}" hidden></div></article>`;
 }
 $("tasks").addEventListener("click",async e=>{
   const button=e.target.closest("button[data-action]");if(!button)return;
   const {action,id,login,approve}=button.dataset;button.disabled=true;
   try{
+    if(action==="edit-task"){const task=allTasks.find(x=>x.id===id);if(task)openTaskEditor(task);return;}
+    if(action==="cancel-task"){
+      const reason=prompt("Укажите причину отмены задачи №"+(allTasks.find(x=>x.id===id)?.no||"")+":","Задача создана по ошибке или необходимость отпала");
+      if(reason===null)return;
+      if(!confirm("Отменить задачу? Она исчезнет из активного списка, но история и вложения сохранятся."))return;
+      await api("/api/tasks/"+id+"/cancel",{method:"POST",body:JSON.stringify({reason})});
+    }
     if(action==="history"){
       const panel=$(`history-${id}`);
       const opening=panel.hidden;
