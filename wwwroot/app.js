@@ -278,6 +278,9 @@ async function draw(){
   try{
     allTasks=await api("/api/tasks");
     const manager=current==="manager";
+    const cancelledOption=$("filter").querySelector('option[value="cancelled"]');
+    cancelledOption.hidden=!manager;
+    if(!manager&&$("filter").value==="cancelled")$("filter").value="active";
     if(!manager){$("form").hidden=true;$("show-create").hidden=true;}else if($("form").hidden){$("show-create").hidden=false;}
     $("assignee-filter-wrap").hidden=!manager;$("stats").hidden=!manager;
     $("welcome-title").textContent=manager?"Задачи службы ОТ":"Мои задачи";
@@ -463,8 +466,8 @@ function renderTasks(){
   const manager=current==="manager",term=$("search").value.trim().toLocaleLowerCase("ru-RU"),filter=$("filter").value,assignee=$("assignee-filter").value,category=$("category-filter").value,priority=$("priority-filter").value;
   let tasks=allTasks.filter(task=>{
     const cancelled=!!task.isCancelled;
-    if(filter==="cancelled")return manager&&cancelled;
-    if(cancelled)return false;
+    if(filter==="cancelled"){if(!manager||!cancelled)return false;}
+    else if(cancelled)return false;
     const done=isTaskDone(task),review=hasPendingReview(task),overdue=!done&&!review&&taskOverdue(task);
     if(filter==="active"&&(done||review))return false;
     if(filter==="review"){
