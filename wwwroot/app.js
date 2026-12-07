@@ -54,6 +54,8 @@ function openTemplateEditor(template=null,fromTaskForm=false){
   $("template-repeat-frequency").value=template?.repeatFrequency||"monthly";
   $("template-repeat-start").value=localIsoDate(template?.repeatStart||new Date());
   $("template-interval-days").value=template?.intervalDays||30;
+  $("template-repeat-end").value=template?.repeatEndDate?localIsoDate(template.repeatEndDate):"";
+  $("template-max-occurrences").value=template?.maxOccurrences||0;
   syncRepeatControls();
   const assignees=template?.assignees||(fromTaskForm?[...$("assignee-fields").querySelectorAll(".assignee-select")].map(x=>x.value).filter(Boolean):[]);
   renderTemplateAssignees(assignees);
@@ -66,8 +68,13 @@ async function loadTemplates(){
     templates=await api("/api/templates");
     $("templates-list").innerHTML=templates.length?templates.map(t=>{
       const assigned=(t.assignees||[]).map(name).join(", ");
-      const repeatInfo=t.repeatEnabled?`<div class="template-repeat-status"><strong>${t.repeatPaused?"Повторение приостановлено":"Повторение включено"}</strong><span>Следующее создание: ${t.nextRun?date(t.nextRun):"не назначено"}</span></div>`:'<div class="template-repeat-status muted">Автоматическое повторение выключено</div>';
-      return '<article class="template-card" data-template-id="'+t.id+'"><h3>'+safe(t.name)+'</h3><div class="template-card-description"><strong>'+safe(t.title)+'</strong>'+(t.description?"\n"+safe(t.description):"")+'</div><div class="template-card-meta"><span>'+safe(t.category)+'</span><span>'+safe(t.priority)+' приоритет</span><span>'+t.dueDays+' дн.</span></div><div class="template-card-assignees">'+(assigned?"Исполнители по умолчанию: "+safe(assigned):"Исполнители не заданы")+'</div>'+repeatInfo+'<div class="template-card-actions"><button class="button primary" type="button" data-template-action="use" data-id="'+t.id+'">＋ Создать задачу</button><button class="button secondary" type="button" data-template-action="edit" data-id="'+t.id+'">Изменить</button>'+(t.repeatEnabled?'<button class="button secondary" type="button" data-template-action="toggle" data-id="'+t.id+'">'+(t.repeatPaused?"Возобновить":"Приостановить")+'</button>':"")+'<button class="button reject" type="button" data-template-action="delete" data-id="'+t.id+'">Удалить</button></div></article>';
+      const terminal=t.repeatStopped||t.repeatCompleted;
+      const repeatLabel=t.repeatStopped?"Расписание остановлено":t.repeatCompleted?"Расписание завершено":t.repeatPaused?"Повторение приостановлено":"Повторение включено";
+      const repeatInfo=t.repeatEnabled?'<div class="template-repeat-status ${terminal?"muted":""}"><strong>${repeatLabel}</strong><span>Следующее создание: ${t.nextRun?date(t.nextRun):"не назначено"}</span><span>Создано: ${t.occurrencesCreated||0} ${t.maxOccurrences>0?"из "+t.maxOccurrences:""}</span>${t.repeatEndDate?"<span>До: "+date(t.repeatEndDate)+"</span>":""}</div>':'<div class="template-repeat-status muted">Автоматическое повторение выключено</div>';
+      const history=(t.recurrenceHistory||[]).slice(-5).reverse();
+      const historyHtml=history.length?'<div class="template-recurrence-history"><strong>История повторений</strong><ul>'+history.map(h=>'<li><span>'+date(h.scheduledFor)+'</span><span>'+(h.action==="created"?"Создана задача №"+(h.taskNo||""):h.action==="skipped"?"Пропущено":h.action==="stopped"?"Остановлено":"Событие")+'</span></li>').join("")+'</ul></div>':"";
+      const active=t.repeatEnabled&&!terminal;
+      return '<article class="template-card" data-template-id="'+t.id+'"><h3>'+safe(t.name)+'</h3><div class="template-card-description"><strong>'+safe(t.title)+'</strong>'+(t.description?"\n"+safe(t.description):"")+'</div><div class="template-card-meta"><span>'+safe(t.category)+'</span><span>'+safe(t.priority)+' приоритет</span><span>'+t.dueDays+' дн.</span></div><div class="template-card-assignees">'+(assigned?"Исполнители по умолчанию: "+safe(assigned):"Исполнители не заданы")+'</div>'+repeatInfo+historyHtml+'<div class="template-card-actions"><button class="button primary" type="button" data-template-action="use" data-id="'+t.id+'">＋ Создать задачу</button><button class="button secondary" type="button" data-template-action="edit" data-id="'+t.id+'">Изменить</button>'+(active?'<button class="button secondary" type="button" data-template-action="toggle" data-id="'+t.id+'">'+(t.repeatPaused?"Возобновить":"Приостановить")+'</button><button class="button secondary" type="button" data-template-action="skip" data-id="'+t.id+'">Пропустить ближайшую</button><button class="button reject" type="button" data-template-action="stop" data-id="'+t.id+'">Остановить навсегда</button>':"")+'<button class="button reject" type="button" data-template-action="delete" data-id="'+t.id+'">Удалить</button></div></article>';
     }).join(""):'<div class="empty-state">Шаблонов пока нет. Создайте первый шаблон или сохраните заполненную форму задачи.</div>';
   }catch(error){$("templates-list").innerHTML='<div class="empty-state">Не удалось загрузить шаблоны: '+safe(error.message)+'</div>';}
 }
@@ -174,7 +181,7 @@ async function init(){
     $("save-as-template").onclick=()=>{openTemplateEditor(null,true);setManagerTab("templates");};
     $("template-form").onsubmit=async e=>{
       e.preventDefault();const button=$("template-save");button.disabled=true;
-      const payload={name:$("template-name").value.trim(),title:$("template-title").value.trim(),description:$("template-description").value,category:$("template-category").value,priority:$("template-priority").value,dueDays:Number($("template-days").value),assignees:selectedTemplateAssignees(),repeatEnabled:$("template-repeat-enabled").checked,repeatMode:$("template-repeat-mode").value,repeatFrequency:$("template-repeat-frequency").value,repeatStart:$("template-repeat-start").value+"T00:00:00",intervalDays:Number($("template-interval-days").value)};
+      const payload={name:$("template-name").value.trim(),title:$("template-title").value.trim(),description:$("template-description").value,category:$("template-category").value,priority:$("template-priority").value,dueDays:Number($("template-days").value),assignees:selectedTemplateAssignees(),repeatEnabled:$("template-repeat-enabled").checked,repeatMode:$("template-repeat-mode").value,repeatFrequency:$("template-repeat-frequency").value,repeatStart:$("template-repeat-start").value+"T00:00:00",intervalDays:Number($("template-interval-days").value),repeatEndDate:$("template-repeat-end").value?$("template-repeat-end").value+"T00:00:00":null,maxOccurrences:Number($("template-max-occurrences").value)||0};
       try{const url=editingTemplateId?"/api/templates/"+editingTemplateId:"/api/templates";await api(url,{method:editingTemplateId?"PUT":"POST",body:JSON.stringify(payload)});$("template-form").hidden=true;editingTemplateId=null;await loadTemplates();}
       catch(error){alert(error.message);}finally{button.disabled=false;}
     };
@@ -185,6 +192,8 @@ async function init(){
       if(action==="use"){applyTaskTemplate(template);return;}
       if(action==="edit"){openTemplateEditor(template);return;}
       if(action==="toggle"){button.disabled=true;try{await api("/api/templates/"+template.id+"/recurrence/toggle",{method:"POST"});await loadTemplates();}catch(error){alert(error.message);button.disabled=false;}return;}
+      if(action==="skip"&&confirm("Пропустить ближайшее повторение шаблона «"+template.name+"»? Задача за эту дату создана не будет.")){button.disabled=true;try{await api("/api/templates/"+template.id+"/recurrence/skip",{method:"POST"});await loadTemplates();}catch(error){alert(error.message);button.disabled=false;}return;}
+      if(action==="stop"&&confirm("Остановить расписание «"+template.name+"» навсегда? Уже созданные задачи останутся в реестре.")){button.disabled=true;try{await api("/api/templates/"+template.id+"/recurrence/stop",{method:"POST"});await loadTemplates();}catch(error){alert(error.message);button.disabled=false;}return;}
       if(action==="delete"&&confirm("Удалить шаблон «"+template.name+"»? Созданные ранее задачи не изменятся.")){
         button.disabled=true;try{await api("/api/templates/"+template.id,{method:"DELETE"});await loadTemplates();}catch(error){alert(error.message);button.disabled=false;}
       }
