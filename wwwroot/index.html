@@ -123,7 +123,17 @@
           <label class="field">Категория<select id="template-category" required></select></label>
           <label class="field">Приоритет<select id="template-priority" required></select></label>
           <label class="field">Типовой срок, дней<input id="template-days" type="number" min="1" max="3650" value="7" required></label>
-          <div class="field field-wide"><span>Исполнители по умолчанию</span><div id="template-assignees" class="template-assignees"></div><span class="field-help">Можно оставить пустым и назначить специалистов при создании задачи.</span></div>
+          <div class="field field-wide"><span>Исполнители по умолчанию</span><div id="template-assignees" class="template-assignees"></div><span class="field-help">Для автоматического повторения необходимо выбрать хотя бы одного исполнителя.</span></div>
+          <div class="field field-wide recurrence-settings">
+            <label class="recurrence-enable"><input id="template-repeat-enabled" type="checkbox"><span><strong>Автоматически создавать задачу по расписанию</strong><small>Новая задача будет создаваться без ручного запуска.</small></span></label>
+            <div id="template-repeat-settings" class="recurrence-grid" hidden>
+              <label class="field">Способ повторения<select id="template-repeat-mode"><option value="calendar">По календарю</option><option value="interval">Через интервал</option></select></label>
+              <label id="template-frequency-wrap" class="field">Периодичность<select id="template-repeat-frequency"><option value="monthly">Ежемесячно</option><option value="quarterly">Ежеквартально</option><option value="yearly">Ежегодно</option></select></label>
+              <label class="field">Дата первого создания<input id="template-repeat-start" type="date" required></label>
+              <label id="template-interval-wrap" class="field">Интервал, дней<input id="template-interval-days" type="number" min="1" max="3650" value="30"></label>
+              <p class="field-help field-wide">Для календарного режима день месяца берётся из даты первого создания. Для 29-го, 30-го или 31-го числа в коротких месяцах используется последний день месяца. Интервальный режим отсчитывает заданное число дней от предыдущего планового запуска.</p>
+            </div>
+          </div>
         </div>
         <div class="form-actions"><button id="template-save" class="button primary" type="submit">Сохранить шаблон</button><button id="template-cancel" class="button secondary" type="button">Отмена</button></div>
       </form>
