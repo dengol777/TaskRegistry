@@ -259,3 +259,13 @@
 .template-recurrence-history li span:first-child{flex:0 0 auto;color:#8793a0;font-variant-numeric:tabular-nums}
 .template-recurrence-history li span:last-child{text-align:right;overflow-wrap:anywhere}
 .template-card-actions .button{white-space:normal}
+
+/* Редактирование и отмена задач */
+.edit-due-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:9px;margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:9px;background:#f8fafc}
+.edit-due-fields[hidden]{display:none}
+.edit-due-item{margin:0;font-size:11px}
+.task-manager-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px solid #edf1f4}
+.task-manager-actions .button{min-height:35px;padding:7px 11px;font-size:11px}
+.task-cancelled-note{margin:10px 0;padding:9px 11px;border-radius:8px;background:#fff2f0;color:#9c4943;font-size:11px;line-height:1.5}
+.cancelled-task{border-color:#e8c7c3;background:#fffdfd}
+@media(max-width:600px){.task-manager-actions{display:grid;grid-template-columns:1fr 1fr}.task-manager-actions .button{width:100%}}
