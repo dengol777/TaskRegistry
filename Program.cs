@@ -12,6 +12,7 @@ Directory.CreateDirectory(dataDir);
 var dbPath = Path.Combine(dataDir, "tasks.json");
 var notificationsPath = Path.Combine(dataDir, "notifications.json");
 var templatesPath = Path.Combine(dataDir, "templates.json");
+var recurrenceLock = new object();
 var jsonOptions = new JsonSerializerOptions { WriteIndented = true };
 var taskCategories = new[] { "Организация охраны труда", "Обучение и инструктажи", "Медицинские осмотры", "Средства индивидуальной защиты", "Специальная оценка условий труда", "Производственный контроль и проверки", "Расследование происшествий", "Документация и отчётность", "Прочее" };
 var taskPriorities = new[] { "Низкий", "Обычный", "Высокий", "Критический" };
@@ -81,6 +82,62 @@ void Save() => File.WriteAllText(dbPath, JsonSerializer.Serialize(tasks, jsonOpt
 void SaveNotifications() => File.WriteAllText(notificationsPath, JsonSerializer.Serialize(notifications, jsonOptions));
 void SaveTemplates() => File.WriteAllText(templatesPath, JsonSerializer.Serialize(templates, jsonOptions));
 
+DateTime NextOccurrence(TaskTemplate template, DateTime after)
+{
+    if (template.RepeatMode == "interval") return after.Date.AddDays(Math.Clamp(template.IntervalDays, 1, 3650));
+    var monthStep = template.RepeatFrequency switch { "quarterly" => 3, "yearly" => 12, _ => 1 };
+    var anchor = template.RepeatStart == default ? after.Date : template.RepeatStart.Date;
+    var months = Math.Max(0, ((after.Year - anchor.Year) * 12 + after.Month - anchor.Month) / monthStep);
+    DateTime candidate;
+    while (true)
+    {
+        var monthDate = anchor.AddMonths(months * monthStep);
+        var day = Math.Min(anchor.Day, DateTime.DaysInMonth(monthDate.Year, monthDate.Month));
+        candidate = new DateTime(monthDate.Year, monthDate.Month, day);
+        if (candidate > after.Date) return candidate;
+        months++;
+    }
+}
+void ProcessRecurringSchedules()
+{
+    lock (recurrenceLock)
+    {
+        var now = DateTime.Now;
+        var changed = false;
+        foreach (var template in templates.Where(x => x.RepeatEnabled && !x.RepeatPaused && x.NextRun != null && x.NextRun.Value <= now).ToList())
+        {
+            var scheduled = template.NextRun!.Value.Date;
+            var recurrenceKey = template.Id.ToString("N") + ":" + scheduled.ToString("yyyyMMdd");
+            if (template.Assignees.Count > 0 && !tasks.Any(x => x.RecurrenceKey == recurrenceKey))
+            {
+                var due = now.Date.AddDays(Math.Clamp(template.DueDays, 1, 3650));
+                var task = new TaskItem
+                {
+                    Id = Guid.NewGuid(), No = tasks.Count == 0 ? 1 : tasks.Max(x => x.No) + 1,
+                    Title = template.Title, Description = template.Description, Category = template.Category,
+                    Priority = template.Priority, Due = due, Created = now, CreatedBy = "manager",
+                    Assignees = template.Assignees.ToList(), DueBy = template.Assignees.ToDictionary(x => x, _ => due),
+                    History = new List<string>(), Events = new List<TaskEvent>(), RecurrenceKey = recurrenceKey
+                };
+                AddEvent(task, "created", "manager", $"Автоматически создана по шаблону «{template.Name}» (плановая дата {scheduled:dd.MM.yyyy})");
+                foreach (var assignee in task.Assignees)
+                {
+                    AddEvent(task, "assigned", "manager", $"Назначен исполнитель: {DisplayName(assignee)}", assignee);
+                    Notify(task, assignee, "Повторяющаяся задача", $"Вам назначена задача №{task.No}: {task.Title}");
+                }
+                tasks.Add(task);
+                Save();
+                Mail(task, "Повторяющаяся задача", $"Задача автоматически создана по шаблону «{template.Name}».");
+            }
+            template.LastRun = now;
+            template.NextRun = NextOccurrence(template, now);
+            template.Updated = now;
+            changed = true;
+        }
+        if (changed) SaveTemplates();
+    }
+}
+
 // В тестовом режиме неизвестный логин не должен автоматически получать права руководителя.
 UserInfo User(string? login) => users.FirstOrDefault(x => x.Login == login) ?? users[1];
 string DisplayName(string? login) => users.FirstOrDefault(x => x.Login == login)?.Name ?? login ?? "неизвестный пользователь";
@@ -130,6 +187,8 @@ app.MapPost("/api/templates", (SaveTaskTemplate request, string? user) =>
         return Results.BadRequest("Укажите название шаблона и название задачи.");
     if (request.DueDays < 1 || request.DueDays > 3650)
         return Results.BadRequest("Типовой срок должен быть от 1 до 3650 дней.");
+    if (request.RepeatEnabled && (request.RepeatStart == default || (request.RepeatMode == "interval" && (request.IntervalDays < 1 || request.IntervalDays > 3650)) || (request.RepeatMode != "interval" && !new[] { "monthly", "quarterly", "yearly" }.Contains(request.RepeatFrequency))))
+        return Results.BadRequest("Проверьте параметры повторения.");
     if (!taskCategories.Contains(request.Category) || !taskPriorities.Contains(request.Priority))
         return Results.BadRequest("Выберите допустимые категорию и приоритет.");
     var assignees = (request.Assignees ?? new List<string>()).Distinct()
@@ -138,7 +197,10 @@ app.MapPost("/api/templates", (SaveTaskTemplate request, string? user) =>
     {
         Id = Guid.NewGuid(), Name = request.Name.Trim(), Title = request.Title.Trim(),
         Description = request.Description ?? "", Category = request.Category!, Priority = request.Priority!,
-        DueDays = request.DueDays, Assignees = assignees, Created = DateTime.Now, Updated = DateTime.Now
+        DueDays = request.DueDays, Assignees = assignees, Created = DateTime.Now, Updated = DateTime.Now,
+        RepeatEnabled = request.RepeatEnabled, RepeatMode = request.RepeatMode, RepeatFrequency = request.RepeatFrequency,
+        RepeatStart = request.RepeatStart == default ? DateTime.Today : request.RepeatStart.Date, IntervalDays = request.IntervalDays,
+        NextRun = request.RepeatEnabled ? (request.RepeatStart.Date < DateTime.Today ? NextOccurrence(new TaskTemplate { RepeatMode = request.RepeatMode, RepeatFrequency = request.RepeatFrequency, RepeatStart = request.RepeatStart, IntervalDays = request.IntervalDays }, DateTime.Today) : request.RepeatStart.Date) : null
     };
     templates.Add(template);
     SaveTemplates();
@@ -155,14 +217,33 @@ app.MapPut("/api/templates/{id:guid}", (Guid id, SaveTaskTemplate request, strin
         return Results.BadRequest("Типовой срок должен быть от 1 до 3650 дней.");
     if (!taskCategories.Contains(request.Category) || !taskPriorities.Contains(request.Priority))
         return Results.BadRequest("Выберите допустимые категорию и приоритет.");
+    var recurrenceChanged = template.RepeatEnabled != request.RepeatEnabled || template.RepeatMode != request.RepeatMode || template.RepeatFrequency != request.RepeatFrequency || template.RepeatStart.Date != request.RepeatStart.Date || template.IntervalDays != request.IntervalDays;
     template.Name = request.Name.Trim();
     template.Title = request.Title.Trim();
     template.Description = request.Description ?? "";
     template.Category = request.Category!;
     template.Priority = request.Priority!;
     template.DueDays = request.DueDays;
+    template.RepeatEnabled = request.RepeatEnabled;
+    template.RepeatMode = request.RepeatMode;
+    template.RepeatFrequency = request.RepeatFrequency;
+    template.RepeatStart = request.RepeatStart == default ? DateTime.Today : request.RepeatStart.Date;
+    template.IntervalDays = request.IntervalDays;
+    if (!template.RepeatEnabled) { template.NextRun = null; template.RepeatPaused = false; }
+    else if (recurrenceChanged) { template.RepeatPaused = false; template.LastRun = null; template.NextRun = template.RepeatStart < DateTime.Today ? NextOccurrence(template, DateTime.Today) : template.RepeatStart; }
     template.Assignees = (request.Assignees ?? new List<string>()).Distinct()
         .Where(login => users.Any(u => u.Login == login && u.Role == "specialist")).ToList();
+    template.Updated = DateTime.Now;
+    SaveTemplates();
+    return Results.Ok(template);
+});
+app.MapPost("/api/templates/{id:guid}/recurrence/toggle", (Guid id, string? user) =>
+{
+    if (User(user).Role != "manager") return Results.Forbid();
+    var template = templates.FirstOrDefault(x => x.Id == id);
+    if (template == null) return Results.NotFound();
+    if (!template.RepeatEnabled) return Results.BadRequest("Сначала настройте повторение в параметрах шаблона.");
+    template.RepeatPaused = !template.RepeatPaused;
     template.Updated = DateTime.Now;
     SaveTemplates();
     return Results.Ok(template);
@@ -479,6 +560,13 @@ app.MapGet("/api/analytics/export/powerpoint", (DateTime? from, DateTime? to, st
     return Results.File(bytes, "application/vnd.openxmlformats-officedocument.presentationml.presentation", $"TaskRegistry_report_{DateTime.Now:yyyyMMdd_HHmm}.pptx");
 });
 app.MapGet("/api/mail", () => Results.Text(File.Exists(mailPath) ? File.ReadAllText(mailPath) : "Пока уведомлений нет."));
+var recurrenceTimer = new System.Threading.Timer(_ =>
+{
+    try { ProcessRecurringSchedules(); }
+    catch (Exception ex) { app.Logger.LogError(ex, "Ошибка обработки повторяющихся задач"); }
+}, null, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+app.Lifetime.ApplicationStopping.Register(() => recurrenceTimer.Dispose());
+
 app.Run();
 
 AnalyticsReport BuildAnalytics(DateTime? from, DateTime? to, string? assignee, string? status, string? category = null, string? priority = null)
@@ -837,7 +925,7 @@ byte[] BuildExcel(AnalyticsReport report)
 
 record UserInfo(string Login, string Name, string Email, string Role);
 record CreateTask(string Title, string? Description, DateTime Due, List<string> Assignees, string? Category = null, string? Priority = null);
-record SaveTaskTemplate(string Name, string Title, string? Description, string? Category, string? Priority, int DueDays, List<string>? Assignees);
+record SaveTaskTemplate(string Name, string Title, string? Description, string? Category, string? Priority, int DueDays, List<string>? Assignees, bool RepeatEnabled = false, string RepeatMode = "calendar", string RepeatFrequency = "monthly", DateTime RepeatStart = default, int IntervalDays = 30);
 class TaskTemplate
 {
     public Guid Id { get; set; }
@@ -850,6 +938,14 @@ class TaskTemplate
     public List<string> Assignees { get; set; } = new();
     public DateTime Created { get; set; }
     public DateTime Updated { get; set; }
+    public bool RepeatEnabled { get; set; }
+    public bool RepeatPaused { get; set; }
+    public string RepeatMode { get; set; } = "calendar";
+    public string RepeatFrequency { get; set; } = "monthly";
+    public DateTime RepeatStart { get; set; } = DateTime.Today;
+    public int IntervalDays { get; set; } = 30;
+    public DateTime? NextRun { get; set; }
+    public DateTime? LastRun { get; set; }
 }
 record ExtendRequest(DateTime Date, string? Reason);
 record DecisionRequest(bool Approve);
@@ -868,6 +964,7 @@ class SubmissionFile
 class TaskItem
 {
     public Guid Id { get; set; }
+    public string? RecurrenceKey { get; set; }
     public int No { get; set; }
     public string Title { get; set; } = "";
     public string Description { get; set; } = "";
