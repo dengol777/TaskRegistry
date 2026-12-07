@@ -110,11 +110,29 @@ void ProcessRecurringSchedules()
     {
         var now = DateTime.Now;
         var changed = false;
-        foreach (var template in templates.Where(x => x.RepeatEnabled && !x.RepeatPaused && x.NextRun != null && x.NextRun.Value <= now).ToList())
+        foreach (var template in templates.Where(x => x.RepeatEnabled && !x.RepeatPaused && !x.RepeatStopped && !x.RepeatCompleted && x.NextRun != null && x.NextRun.Value <= now).ToList())
         {
             var scheduled = template.NextRun!.Value.Date;
+            if (template.RepeatEndDate.HasValue && scheduled > template.RepeatEndDate.Value.Date)
+            {
+                template.RepeatCompleted = true;
+                template.NextRun = null;
+                template.Updated = now;
+                changed = true;
+                continue;
+            }
+            if (template.MaxOccurrences > 0 && template.OccurrencesCreated >= template.MaxOccurrences)
+            {
+                template.RepeatCompleted = true;
+                template.NextRun = null;
+                template.Updated = now;
+                changed = true;
+                continue;
+            }
+
             var recurrenceKey = template.Id.ToString("N") + ":" + scheduled.ToString("yyyyMMdd");
-            if (template.Assignees.Count > 0 && !tasks.Any(x => x.RecurrenceKey == recurrenceKey))
+            var existing = tasks.FirstOrDefault(x => x.RecurrenceKey == recurrenceKey);
+            if (existing == null && template.Assignees.Count > 0)
             {
                 var due = now.Date.AddDays(Math.Clamp(template.DueDays, 1, 3650));
                 var task = new TaskItem
@@ -134,9 +152,24 @@ void ProcessRecurringSchedules()
                 tasks.Add(task);
                 Save();
                 Mail(task, "Повторяющаяся задача", $"Задача автоматически создана по шаблону «{template.Name}».");
+                template.OccurrencesCreated++;
+                template.RecurrenceHistory.Add(new RecurrenceHistoryEntry { ScheduledFor = scheduled, ProcessedAt = now, Action = "created", TaskId = task.Id, TaskNo = task.No, Details = "Задача автоматически создана" });
             }
+            else if (existing != null && !template.RecurrenceHistory.Any(x => x.TaskId == existing.Id))
+            {
+                template.OccurrencesCreated++;
+                template.RecurrenceHistory.Add(new RecurrenceHistoryEntry { ScheduledFor = scheduled, ProcessedAt = now, Action = "created", TaskId = existing.Id, TaskNo = existing.No, Details = "Создание подтверждено после повторной проверки" });
+            }
+
             template.LastRun = now;
-            template.NextRun = NextOccurrence(template, now);
+            var next = NextOccurrence(template, now);
+            if ((template.MaxOccurrences > 0 && template.OccurrencesCreated >= template.MaxOccurrences) ||
+                (template.RepeatEndDate.HasValue && next.Date > template.RepeatEndDate.Value.Date))
+            {
+                template.RepeatCompleted = true;
+                template.NextRun = null;
+            }
+            else template.NextRun = next;
             template.Updated = now;
             changed = true;
         }
@@ -207,6 +240,7 @@ app.MapPost("/api/templates", (SaveTaskTemplate request, string? user) =>
         DueDays = request.DueDays, Assignees = assignees, Created = DateTime.Now, Updated = DateTime.Now,
         RepeatEnabled = request.RepeatEnabled, RepeatMode = request.RepeatMode, RepeatFrequency = request.RepeatFrequency,
         RepeatStart = request.RepeatStart == default ? DateTime.Today : request.RepeatStart.Date, IntervalDays = request.IntervalDays,
+        RepeatEndDate = request.RepeatEndDate?.Date, MaxOccurrences = request.MaxOccurrences,
         NextRun = request.RepeatEnabled ? FirstFutureOccurrence(new TaskTemplate { RepeatMode = request.RepeatMode, RepeatFrequency = request.RepeatFrequency, RepeatStart = request.RepeatStart, IntervalDays = request.IntervalDays }) : null
     };
     templates.Add(template);
@@ -228,7 +262,7 @@ app.MapPut("/api/templates/{id:guid}", (Guid id, SaveTaskTemplate request, strin
         return Results.BadRequest("Проверьте параметры повторения.");
     if (request.RepeatEnabled && (request.Assignees == null || !request.Assignees.Any(login => users.Any(u => u.Login == login && u.Role == "specialist"))))
         return Results.BadRequest("Для повторяющегося шаблона выберите хотя бы одного исполнителя.");
-    var recurrenceChanged = template.RepeatEnabled != request.RepeatEnabled || template.RepeatMode != request.RepeatMode || template.RepeatFrequency != request.RepeatFrequency || template.RepeatStart.Date != request.RepeatStart.Date || template.IntervalDays != request.IntervalDays;
+    var recurrenceChanged = template.RepeatEnabled != request.RepeatEnabled || template.RepeatMode != request.RepeatMode || template.RepeatFrequency != request.RepeatFrequency || template.RepeatStart.Date != request.RepeatStart.Date || template.IntervalDays != request.IntervalDays || template.RepeatEndDate != request.RepeatEndDate?.Date || template.MaxOccurrences != request.MaxOccurrences;
     template.Name = request.Name.Trim();
     template.Title = request.Title.Trim();
     template.Description = request.Description ?? "";
@@ -240,11 +274,45 @@ app.MapPut("/api/templates/{id:guid}", (Guid id, SaveTaskTemplate request, strin
     template.RepeatFrequency = request.RepeatFrequency;
     template.RepeatStart = request.RepeatStart == default ? DateTime.Today : request.RepeatStart.Date;
     template.IntervalDays = request.IntervalDays;
-    if (!template.RepeatEnabled) { template.NextRun = null; template.RepeatPaused = false; }
-    else if (recurrenceChanged) { template.RepeatPaused = false; template.LastRun = null; template.NextRun = FirstFutureOccurrence(template); }
+    template.RepeatEndDate = request.RepeatEndDate?.Date;
+    template.MaxOccurrences = request.MaxOccurrences;
+    if (!template.RepeatEnabled) { template.NextRun = null; template.RepeatPaused = false; template.RepeatStopped = false; template.RepeatCompleted = false; }
+    else if (recurrenceChanged) { template.RepeatPaused = false; template.RepeatStopped = false; template.RepeatCompleted = false; template.OccurrencesCreated = 0; template.RecurrenceHistory.Clear(); template.LastRun = null; template.NextRun = FirstFutureOccurrence(template); }
     template.Assignees = (request.Assignees ?? new List<string>()).Distinct()
         .Where(login => users.Any(u => u.Login == login && u.Role == "specialist")).ToList();
     template.Updated = DateTime.Now;
+    SaveTemplates();
+    return Results.Ok(template);
+});
+app.MapPost("/api/templates/{id:guid}/recurrence/skip", (Guid id, string? user) =>
+{
+    if (User(user).Role != "manager") return Results.Forbid();
+    var template = templates.FirstOrDefault(x => x.Id == id);
+    if (template == null) return Results.NotFound();
+    if (!template.RepeatEnabled || template.RepeatPaused || template.RepeatStopped || template.RepeatCompleted || template.NextRun == null)
+        return Results.BadRequest("Нет активного ближайшего запуска, который можно пропустить.");
+    var skipped = template.NextRun.Value.Date;
+    template.RecurrenceHistory.Add(new RecurrenceHistoryEntry { ScheduledFor = skipped, ProcessedAt = DateTime.Now, Action = "skipped", Details = "Ближайшее повторение пропущено руководителем" });
+    var next = NextOccurrence(template, skipped);
+    if ((template.MaxOccurrences > 0 && template.OccurrencesCreated >= template.MaxOccurrences) ||
+        (template.RepeatEndDate.HasValue && next.Date > template.RepeatEndDate.Value.Date))
+    { template.RepeatCompleted = true; template.NextRun = null; }
+    else template.NextRun = next;
+    template.Updated = DateTime.Now;
+    SaveTemplates();
+    return Results.Ok(template);
+});
+app.MapPost("/api/templates/{id:guid}/recurrence/stop", (Guid id, string? user) =>
+{
+    if (User(user).Role != "manager") return Results.Forbid();
+    var template = templates.FirstOrDefault(x => x.Id == id);
+    if (template == null) return Results.NotFound();
+    if (!template.RepeatEnabled || template.RepeatStopped || template.RepeatCompleted)
+        return Results.BadRequest("Расписание уже остановлено или завершено.");
+    template.RepeatStopped = true;
+    template.NextRun = null;
+    template.Updated = DateTime.Now;
+    template.RecurrenceHistory.Add(new RecurrenceHistoryEntry { ScheduledFor = DateTime.Today, ProcessedAt = DateTime.Now, Action = "stopped", Details = "Расписание окончательно остановлено руководителем" });
     SaveTemplates();
     return Results.Ok(template);
 });
@@ -936,7 +1004,7 @@ byte[] BuildExcel(AnalyticsReport report)
 
 record UserInfo(string Login, string Name, string Email, string Role);
 record CreateTask(string Title, string? Description, DateTime Due, List<string> Assignees, string? Category = null, string? Priority = null);
-record SaveTaskTemplate(string Name, string Title, string? Description, string? Category, string? Priority, int DueDays, List<string>? Assignees, bool RepeatEnabled = false, string RepeatMode = "calendar", string RepeatFrequency = "monthly", DateTime RepeatStart = default, int IntervalDays = 30);
+record SaveTaskTemplate(string Name, string Title, string? Description, string? Category, string? Priority, int DueDays, List<string>? Assignees, bool RepeatEnabled = false, string RepeatMode = "calendar", string RepeatFrequency = "monthly", DateTime RepeatStart = default, int IntervalDays = 30, DateTime? RepeatEndDate = null, int MaxOccurrences = 0);
 class TaskTemplate
 {
     public Guid Id { get; set; }
@@ -955,8 +1023,23 @@ class TaskTemplate
     public string RepeatFrequency { get; set; } = "monthly";
     public DateTime RepeatStart { get; set; } = DateTime.Today;
     public int IntervalDays { get; set; } = 30;
+    public DateTime? RepeatEndDate { get; set; }
+    public int MaxOccurrences { get; set; }
+    public int OccurrencesCreated { get; set; }
+    public bool RepeatStopped { get; set; }
+    public bool RepeatCompleted { get; set; }
+    public List<RecurrenceHistoryEntry> RecurrenceHistory { get; set; } = new();
     public DateTime? NextRun { get; set; }
     public DateTime? LastRun { get; set; }
+}
+class RecurrenceHistoryEntry
+{
+    public DateTime ScheduledFor { get; set; }
+    public DateTime ProcessedAt { get; set; }
+    public string Action { get; set; } = "";
+    public Guid? TaskId { get; set; }
+    public int? TaskNo { get; set; }
+    public string Details { get; set; } = "";
 }
 record ExtendRequest(DateTime Date, string? Reason);
 record DecisionRequest(bool Approve);
