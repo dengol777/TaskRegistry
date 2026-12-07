@@ -187,12 +187,13 @@ app.MapPost("/api/templates", (SaveTaskTemplate request, string? user) =>
         return Results.BadRequest("Укажите название шаблона и название задачи.");
     if (request.DueDays < 1 || request.DueDays > 3650)
         return Results.BadRequest("Типовой срок должен быть от 1 до 3650 дней.");
-    if (request.RepeatEnabled && (request.RepeatStart == default || (request.RepeatMode == "interval" && (request.IntervalDays < 1 || request.IntervalDays > 3650)) || (request.RepeatMode != "interval" && !new[] { "monthly", "quarterly", "yearly" }.Contains(request.RepeatFrequency))))
+    if (request.RepeatEnabled && (request.RepeatStart == default || !new[] { "calendar", "interval" }.Contains(request.RepeatMode) || (request.RepeatMode == "interval" && (request.IntervalDays < 1 || request.IntervalDays > 3650)) || (request.RepeatMode == "calendar" && !new[] { "monthly", "quarterly", "yearly" }.Contains(request.RepeatFrequency))))
         return Results.BadRequest("Проверьте параметры повторения.");
     if (!taskCategories.Contains(request.Category) || !taskPriorities.Contains(request.Priority))
         return Results.BadRequest("Выберите допустимые категорию и приоритет.");
     var assignees = (request.Assignees ?? new List<string>()).Distinct()
         .Where(login => users.Any(u => u.Login == login && u.Role == "specialist")).ToList();
+    if (request.RepeatEnabled && assignees.Count == 0) return Results.BadRequest("Для повторяющегося шаблона выберите хотя бы одного исполнителя.");
     var template = new TaskTemplate
     {
         Id = Guid.NewGuid(), Name = request.Name.Trim(), Title = request.Title.Trim(),
@@ -217,6 +218,10 @@ app.MapPut("/api/templates/{id:guid}", (Guid id, SaveTaskTemplate request, strin
         return Results.BadRequest("Типовой срок должен быть от 1 до 3650 дней.");
     if (!taskCategories.Contains(request.Category) || !taskPriorities.Contains(request.Priority))
         return Results.BadRequest("Выберите допустимые категорию и приоритет.");
+    if (request.RepeatEnabled && (request.RepeatStart == default || !new[] { "calendar", "interval" }.Contains(request.RepeatMode) || (request.RepeatMode == "interval" && (request.IntervalDays < 1 || request.IntervalDays > 3650)) || (request.RepeatMode == "calendar" && !new[] { "monthly", "quarterly", "yearly" }.Contains(request.RepeatFrequency))))
+        return Results.BadRequest("Проверьте параметры повторения.");
+    if (request.RepeatEnabled && (request.Assignees == null || !request.Assignees.Any(login => users.Any(u => u.Login == login && u.Role == "specialist"))))
+        return Results.BadRequest("Для повторяющегося шаблона выберите хотя бы одного исполнителя.");
     var recurrenceChanged = template.RepeatEnabled != request.RepeatEnabled || template.RepeatMode != request.RepeatMode || template.RepeatFrequency != request.RepeatFrequency || template.RepeatStart.Date != request.RepeatStart.Date || template.IntervalDays != request.IntervalDays;
     template.Name = request.Name.Trim();
     template.Title = request.Title.Trim();
