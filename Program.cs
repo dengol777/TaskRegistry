@@ -12,6 +12,7 @@ Directory.CreateDirectory(dataDir);
 var dbPath = Path.Combine(dataDir, "tasks.json");
 var notificationsPath = Path.Combine(dataDir, "notifications.json");
 var templatesPath = Path.Combine(dataDir, "templates.json");
+var recurrenceLock = new object();
 var jsonOptions = new JsonSerializerOptions { WriteIndented = true };
 var taskCategories = new[] { "Организация охраны труда", "Обучение и инструктажи", "Медицинские осмотры", "Средства индивидуальной защиты", "Специальная оценка условий труда", "Производственный контроль и проверки", "Расследование происшествий", "Документация и отчётность", "Прочее" };
 var taskPriorities = new[] { "Низкий", "Обычный", "Высокий", "Критический" };
@@ -81,6 +82,105 @@ void Save() => File.WriteAllText(dbPath, JsonSerializer.Serialize(tasks, jsonOpt
 void SaveNotifications() => File.WriteAllText(notificationsPath, JsonSerializer.Serialize(notifications, jsonOptions));
 void SaveTemplates() => File.WriteAllText(templatesPath, JsonSerializer.Serialize(templates, jsonOptions));
 
+DateTime? FirstFutureOccurrence(TaskTemplate template)
+{
+    var candidate = template.RepeatStart.Date;
+    while (candidate < DateTime.Today)
+    {
+        candidate = NextOccurrence(template, candidate);
+        if (template.RepeatEndDate.HasValue && candidate > template.RepeatEndDate.Value.Date) return null;
+    }
+    return template.RepeatEndDate.HasValue && candidate > template.RepeatEndDate.Value.Date ? null : candidate;
+}
+DateTime NextOccurrence(TaskTemplate template, DateTime after)
+{
+    if (template.RepeatMode == "interval") return after.Date.AddDays(Math.Clamp(template.IntervalDays, 1, 3650));
+    var monthStep = template.RepeatFrequency switch { "quarterly" => 3, "yearly" => 12, _ => 1 };
+    var anchor = template.RepeatStart == default ? after.Date : template.RepeatStart.Date;
+    var months = Math.Max(0, ((after.Year - anchor.Year) * 12 + after.Month - anchor.Month) / monthStep);
+    DateTime candidate;
+    while (true)
+    {
+        var monthDate = anchor.AddMonths(months * monthStep);
+        var day = Math.Min(anchor.Day, DateTime.DaysInMonth(monthDate.Year, monthDate.Month));
+        candidate = new DateTime(monthDate.Year, monthDate.Month, day);
+        if (candidate > after.Date) return candidate;
+        months++;
+    }
+}
+void ProcessRecurringSchedules()
+{
+    lock (recurrenceLock)
+    {
+        var now = DateTime.Now;
+        var changed = false;
+        foreach (var template in templates.Where(x => x.RepeatEnabled && !x.RepeatPaused && !x.RepeatStopped && !x.RepeatCompleted && x.NextRun != null && x.NextRun.Value <= now).ToList())
+        {
+            var scheduled = template.NextRun!.Value.Date;
+            if (template.RepeatEndDate.HasValue && scheduled > template.RepeatEndDate.Value.Date)
+            {
+                template.RepeatCompleted = true;
+                template.NextRun = null;
+                template.Updated = now;
+                changed = true;
+                continue;
+            }
+            if (template.MaxOccurrences > 0 && template.OccurrencesCreated >= template.MaxOccurrences)
+            {
+                template.RepeatCompleted = true;
+                template.NextRun = null;
+                template.Updated = now;
+                changed = true;
+                continue;
+            }
+
+            var recurrenceKey = template.Id.ToString("N") + ":" + scheduled.ToString("yyyyMMdd");
+            var existing = tasks.FirstOrDefault(x => x.RecurrenceKey == recurrenceKey);
+            if (existing == null && template.Assignees.Count > 0)
+            {
+                var due = now.Date.AddDays(Math.Clamp(template.DueDays, 1, 3650));
+                var task = new TaskItem
+                {
+                    Id = Guid.NewGuid(), No = tasks.Count == 0 ? 1 : tasks.Max(x => x.No) + 1,
+                    Title = template.Title, Description = template.Description, Category = template.Category,
+                    Priority = template.Priority, Due = due, Created = now, CreatedBy = "manager",
+                    Assignees = template.Assignees.ToList(), DueBy = template.Assignees.ToDictionary(x => x, _ => due),
+                    History = new List<string>(), Events = new List<TaskEvent>(), RecurrenceKey = recurrenceKey
+                };
+                AddEvent(task, "created", "manager", $"Автоматически создана по шаблону «{template.Name}» (плановая дата {scheduled:dd.MM.yyyy})");
+                foreach (var assignee in task.Assignees)
+                {
+                    AddEvent(task, "assigned", "manager", $"Назначен исполнитель: {DisplayName(assignee)}", assignee);
+                    Notify(task, assignee, "Повторяющаяся задача", $"Вам назначена задача №{task.No}: {task.Title}");
+                }
+                tasks.Add(task);
+                Save();
+                Mail(task, "Повторяющаяся задача", $"Задача автоматически создана по шаблону «{template.Name}».");
+                template.OccurrencesCreated++;
+                template.RecurrenceHistory.Add(new RecurrenceHistoryEntry { ScheduledFor = scheduled, ProcessedAt = now, Action = "created", TaskId = task.Id, TaskNo = task.No, Details = "Задача автоматически создана" });
+            }
+            else if (existing != null && !template.RecurrenceHistory.Any(x => x.TaskId == existing.Id))
+            {
+                template.OccurrencesCreated++;
+                template.RecurrenceHistory.Add(new RecurrenceHistoryEntry { ScheduledFor = scheduled, ProcessedAt = now, Action = "created", TaskId = existing.Id, TaskNo = existing.No, Details = "Создание подтверждено после повторной проверки" });
+            }
+
+            template.LastRun = now;
+            var next = NextOccurrence(template, now);
+            if ((template.MaxOccurrences > 0 && template.OccurrencesCreated >= template.MaxOccurrences) ||
+                (template.RepeatEndDate.HasValue && next.Date > template.RepeatEndDate.Value.Date))
+            {
+                template.RepeatCompleted = true;
+                template.NextRun = null;
+            }
+            else template.NextRun = next;
+            template.Updated = now;
+            changed = true;
+        }
+        if (changed) SaveTemplates();
+    }
+}
+
 // В тестовом режиме неизвестный логин не должен автоматически получать права руководителя.
 UserInfo User(string? login) => users.FirstOrDefault(x => x.Login == login) ?? users[1];
 string DisplayName(string? login) => users.FirstOrDefault(x => x.Login == login)?.Name ?? login ?? "неизвестный пользователь";
@@ -130,15 +230,23 @@ app.MapPost("/api/templates", (SaveTaskTemplate request, string? user) =>
         return Results.BadRequest("Укажите название шаблона и название задачи.");
     if (request.DueDays < 1 || request.DueDays > 3650)
         return Results.BadRequest("Типовой срок должен быть от 1 до 3650 дней.");
+    if (request.RepeatEnabled && (request.RepeatStart == default || (request.RepeatEndDate.HasValue && request.RepeatEndDate.Value.Date < request.RepeatStart.Date) || request.MaxOccurrences < 0 || request.MaxOccurrences > 10000 || !new[] { "calendar", "interval" }.Contains(request.RepeatMode) || (request.RepeatMode == "interval" && (request.IntervalDays < 1 || request.IntervalDays > 3650)) || (request.RepeatMode == "calendar" && !new[] { "monthly", "quarterly", "yearly" }.Contains(request.RepeatFrequency))))
+        return Results.BadRequest("Проверьте параметры повторения.");
     if (!taskCategories.Contains(request.Category) || !taskPriorities.Contains(request.Priority))
         return Results.BadRequest("Выберите допустимые категорию и приоритет.");
     var assignees = (request.Assignees ?? new List<string>()).Distinct()
         .Where(login => users.Any(u => u.Login == login && u.Role == "specialist")).ToList();
+    if (request.RepeatEnabled && assignees.Count == 0) return Results.BadRequest("Для повторяющегося шаблона выберите хотя бы одного исполнителя.");
     var template = new TaskTemplate
     {
         Id = Guid.NewGuid(), Name = request.Name.Trim(), Title = request.Title.Trim(),
         Description = request.Description ?? "", Category = request.Category!, Priority = request.Priority!,
-        DueDays = request.DueDays, Assignees = assignees, Created = DateTime.Now, Updated = DateTime.Now
+        DueDays = request.DueDays, Assignees = assignees, Created = DateTime.Now, Updated = DateTime.Now,
+        RepeatEnabled = request.RepeatEnabled, RepeatMode = request.RepeatMode, RepeatFrequency = request.RepeatFrequency,
+        RepeatStart = request.RepeatStart == default ? DateTime.Today : request.RepeatStart.Date, IntervalDays = request.IntervalDays,
+        RepeatEndDate = request.RepeatEndDate?.Date, MaxOccurrences = request.MaxOccurrences,
+        NextRun = request.RepeatEnabled ? FirstFutureOccurrence(new TaskTemplate { RepeatMode = request.RepeatMode, RepeatFrequency = request.RepeatFrequency, RepeatStart = request.RepeatStart, IntervalDays = request.IntervalDays, RepeatEndDate = request.RepeatEndDate }) : null,
+        RepeatCompleted = request.RepeatEnabled && request.RepeatEndDate.HasValue && FirstFutureOccurrence(new TaskTemplate { RepeatMode = request.RepeatMode, RepeatFrequency = request.RepeatFrequency, RepeatStart = request.RepeatStart, IntervalDays = request.IntervalDays, RepeatEndDate = request.RepeatEndDate }) == null
     };
     templates.Add(template);
     SaveTemplates();
@@ -155,14 +263,71 @@ app.MapPut("/api/templates/{id:guid}", (Guid id, SaveTaskTemplate request, strin
         return Results.BadRequest("Типовой срок должен быть от 1 до 3650 дней.");
     if (!taskCategories.Contains(request.Category) || !taskPriorities.Contains(request.Priority))
         return Results.BadRequest("Выберите допустимые категорию и приоритет.");
+    if (request.RepeatEnabled && (request.RepeatStart == default || (request.RepeatEndDate.HasValue && request.RepeatEndDate.Value.Date < request.RepeatStart.Date) || request.MaxOccurrences < 0 || request.MaxOccurrences > 10000 || !new[] { "calendar", "interval" }.Contains(request.RepeatMode) || (request.RepeatMode == "interval" && (request.IntervalDays < 1 || request.IntervalDays > 3650)) || (request.RepeatMode == "calendar" && !new[] { "monthly", "quarterly", "yearly" }.Contains(request.RepeatFrequency))))
+        return Results.BadRequest("Проверьте параметры повторения.");
+    if (request.RepeatEnabled && (request.Assignees == null || !request.Assignees.Any(login => users.Any(u => u.Login == login && u.Role == "specialist"))))
+        return Results.BadRequest("Для повторяющегося шаблона выберите хотя бы одного исполнителя.");
+    var recurrenceChanged = template.RepeatEnabled != request.RepeatEnabled || template.RepeatMode != request.RepeatMode || template.RepeatFrequency != request.RepeatFrequency || template.RepeatStart.Date != request.RepeatStart.Date || template.IntervalDays != request.IntervalDays || template.RepeatEndDate != request.RepeatEndDate?.Date || template.MaxOccurrences != request.MaxOccurrences;
     template.Name = request.Name.Trim();
     template.Title = request.Title.Trim();
     template.Description = request.Description ?? "";
     template.Category = request.Category!;
     template.Priority = request.Priority!;
     template.DueDays = request.DueDays;
+    template.RepeatEnabled = request.RepeatEnabled;
+    template.RepeatMode = request.RepeatMode;
+    template.RepeatFrequency = request.RepeatFrequency;
+    template.RepeatStart = request.RepeatStart == default ? DateTime.Today : request.RepeatStart.Date;
+    template.IntervalDays = request.IntervalDays;
+    template.RepeatEndDate = request.RepeatEndDate?.Date;
+    template.MaxOccurrences = request.MaxOccurrences;
+    if (!template.RepeatEnabled) { template.NextRun = null; template.RepeatPaused = false; template.RepeatStopped = false; template.RepeatCompleted = false; }
+    else if (recurrenceChanged) { template.RepeatPaused = false; template.RepeatStopped = false; template.RepeatCompleted = false; template.OccurrencesCreated = 0; template.RecurrenceHistory.Clear(); template.LastRun = null; template.NextRun = FirstFutureOccurrence(template); template.RepeatCompleted = template.NextRun == null; }
     template.Assignees = (request.Assignees ?? new List<string>()).Distinct()
         .Where(login => users.Any(u => u.Login == login && u.Role == "specialist")).ToList();
+    template.Updated = DateTime.Now;
+    SaveTemplates();
+    return Results.Ok(template);
+});
+app.MapPost("/api/templates/{id:guid}/recurrence/skip", (Guid id, string? user) =>
+{
+    if (User(user).Role != "manager") return Results.Forbid();
+    var template = templates.FirstOrDefault(x => x.Id == id);
+    if (template == null) return Results.NotFound();
+    if (!template.RepeatEnabled || template.RepeatPaused || template.RepeatStopped || template.RepeatCompleted || template.NextRun == null)
+        return Results.BadRequest("Нет активного ближайшего запуска, который можно пропустить.");
+    var skipped = template.NextRun.Value.Date;
+    template.RecurrenceHistory.Add(new RecurrenceHistoryEntry { ScheduledFor = skipped, ProcessedAt = DateTime.Now, Action = "skipped", Details = "Ближайшее повторение пропущено руководителем" });
+    var next = NextOccurrence(template, skipped);
+    if ((template.MaxOccurrences > 0 && template.OccurrencesCreated >= template.MaxOccurrences) ||
+        (template.RepeatEndDate.HasValue && next.Date > template.RepeatEndDate.Value.Date))
+    { template.RepeatCompleted = true; template.NextRun = null; }
+    else template.NextRun = next;
+    template.Updated = DateTime.Now;
+    SaveTemplates();
+    return Results.Ok(template);
+});
+app.MapPost("/api/templates/{id:guid}/recurrence/stop", (Guid id, string? user) =>
+{
+    if (User(user).Role != "manager") return Results.Forbid();
+    var template = templates.FirstOrDefault(x => x.Id == id);
+    if (template == null) return Results.NotFound();
+    if (!template.RepeatEnabled || template.RepeatStopped || template.RepeatCompleted)
+        return Results.BadRequest("Расписание уже остановлено или завершено.");
+    template.RepeatStopped = true;
+    template.NextRun = null;
+    template.Updated = DateTime.Now;
+    template.RecurrenceHistory.Add(new RecurrenceHistoryEntry { ScheduledFor = DateTime.Today, ProcessedAt = DateTime.Now, Action = "stopped", Details = "Расписание окончательно остановлено руководителем" });
+    SaveTemplates();
+    return Results.Ok(template);
+});
+app.MapPost("/api/templates/{id:guid}/recurrence/toggle", (Guid id, string? user) =>
+{
+    if (User(user).Role != "manager") return Results.Forbid();
+    var template = templates.FirstOrDefault(x => x.Id == id);
+    if (template == null) return Results.NotFound();
+    if (!template.RepeatEnabled || template.RepeatStopped || template.RepeatCompleted) return Results.BadRequest("Это расписание уже остановлено или завершено.");
+    template.RepeatPaused = !template.RepeatPaused;
     template.Updated = DateTime.Now;
     SaveTemplates();
     return Results.Ok(template);
@@ -204,7 +369,7 @@ app.MapGet("/api/tasks", (string? user) =>
 {
     var current = User(user);
     var visible = tasks.OrderByDescending(x => x.Created)
-        .Where(t => current.Role == "manager" || t.Assignees.Contains(current.Login));
+        .Where(t => current.Role == "manager" || (!t.IsCancelled && t.Assignees.Contains(current.Login)));
 
     // Специалист получает только собственную часть задачи: без сроков,
     // запросов, отметок и истории других исполнителей.
@@ -268,11 +433,120 @@ app.MapPost("/api/tasks", (CreateTask request, string? user) =>
     return Results.Ok(task);
 });
 
+app.MapPut("/api/tasks/{id:guid}", (Guid id, EditTask request, string? user) =>
+{
+    var current = User(user);
+    if (current.Role != "manager") return Results.Forbid();
+    var task = tasks.FirstOrDefault(x => x.Id == id);
+    if (task == null) return Results.NotFound();
+    if (task.CreatedBy != current.Login) return Results.Forbid();
+    if (task.IsCancelled) return Results.BadRequest("Отменённую задачу нельзя редактировать.");
+    if (task.Assignees.Count > 0 && task.Assignees.All(x => task.Accepted.Contains(x)))
+        return Results.BadRequest("Завершённую задачу нельзя редактировать.");
+    if (string.IsNullOrWhiteSpace(request.Title) || request.Due == default)
+        return Results.BadRequest("Укажите название и срок выполнения.");
+    if (!taskCategories.Contains(request.Category) || !taskPriorities.Contains(request.Priority))
+        return Results.BadRequest("Выберите допустимые категорию и приоритет.");
+
+    var assignees = (request.Assignees ?? new List<string>()).Distinct()
+        .Where(login => users.Any(u => u.Login == login && u.Role == "specialist")).ToList();
+    if (assignees.Count == 0) return Results.BadRequest("Выберите хотя бы одного специалиста.");
+
+    var previousAssignees = task.Assignees.ToList();
+    var added = assignees.Except(previousAssignees).ToList();
+    var removed = previousAssignees.Except(assignees).ToList();
+    var changes = new List<string>();
+    if (task.Title != request.Title.Trim()) changes.Add("изменено название");
+    if (task.Description != (request.Description ?? "")) changes.Add("изменено описание");
+    if (task.Category != request.Category) changes.Add("изменена категория");
+    if (task.Priority != request.Priority) changes.Add("изменён приоритет");
+
+    foreach (var login in removed)
+    {
+        foreach (var extension in task.Extensions.Where(x => x.By == login && x.State == "Ожидает решения"))
+            extension.State = "Отозвано: исполнитель снят с задачи";
+        Notify(task, login, "Вы сняты с задачи", $"Руководитель снял вас с задачи №{task.No}: {task.Title}");
+        AddEvent(task, "assignee-removed", current.Login, $"Исполнитель {DisplayName(login)} снят с задачи", login);
+    }
+    foreach (var login in added)
+    {
+        task.Acknowledged.Remove(login);
+        task.Submitted.Remove(login);
+        task.Accepted.Remove(login);
+        task.Returned.Remove(login);
+        task.ReviewNotes.Remove(login);
+        AddEvent(task, "assigned", current.Login, $"Назначен исполнитель: {DisplayName(login)}", login);
+        Notify(task, login, "Новая задача", $"Вам назначена задача №{task.No}: {request.Title.Trim()}");
+    }
+
+    var dueChanges = new List<string>();
+    foreach (var login in assignees)
+    {
+        var requestedDue = request.DueBy != null && request.DueBy.TryGetValue(login, out var individualDue) && individualDue != default
+            ? individualDue : request.Due;
+        var oldDue = task.DueBy.GetValueOrDefault(login, task.Due);
+        if (oldDue.Date != requestedDue.Date) dueChanges.Add($"{DisplayName(login)}: {oldDue:dd.MM.yyyy} → {requestedDue:dd.MM.yyyy}");
+        task.DueBy[login] = requestedDue;
+    }
+
+    if (dueChanges.Count > 0) changes.Add("изменены индивидуальные сроки");
+    if (added.Count > 0) changes.Add("добавлены исполнители: " + string.Join(", ", added.Select(DisplayName)));
+    if (removed.Count > 0) changes.Add("сняты исполнители: " + string.Join(", ", removed.Select(DisplayName)));
+
+    task.Title = request.Title.Trim();
+    task.Description = request.Description ?? "";
+    task.Category = request.Category!;
+    task.Priority = request.Priority!;
+    task.Due = request.Due;
+    task.Assignees = assignees;
+
+    var changeDescription = changes.Count == 0 ? "Руководитель проверил и сохранил параметры задачи без изменений" : "Руководитель изменил задачу: " + string.Join("; ", changes);
+    if (dueChanges.Count > 0) changeDescription += ". Новые сроки: " + string.Join("; ", dueChanges);
+    AddEvent(task, "edited", current.Login, changeDescription);
+
+    foreach (var login in assignees.Except(added))
+    {
+        var changedForPerson = changes.Count > 0;
+        if (changedForPerson)
+            Notify(task, login, "Задача изменена", $"Руководитель обновил задачу №{task.No}: {task.Title}. Проверьте описание и срок выполнения.");
+    }
+
+    Save();
+    Mail(task, "Задача изменена", changeDescription, assignees);
+    return Results.Ok(task);
+});
+
+app.MapPost("/api/tasks/{id:guid}/cancel", (Guid id, CancelTaskRequest request, string? user) =>
+{
+    var current = User(user);
+    if (current.Role != "manager") return Results.Forbid();
+    var task = tasks.FirstOrDefault(x => x.Id == id);
+    if (task == null) return Results.NotFound();
+    if (task.CreatedBy != current.Login) return Results.Forbid();
+    if (task.IsCancelled) return Results.BadRequest("Задача уже отменена.");
+    if (task.Assignees.Count > 0 && task.Assignees.All(x => task.Accepted.Contains(x)))
+        return Results.BadRequest("Завершённую задачу нельзя отменить.");
+
+    task.IsCancelled = true;
+    task.CancelledAt = DateTime.Now;
+    task.CancelledBy = current.Login;
+    task.CancellationReason = string.IsNullOrWhiteSpace(request.Reason) ? "Не указана" : request.Reason.Trim();
+    foreach (var extension in task.Extensions.Where(x => x.State == "Ожидает решения"))
+        extension.State = "Отменено: задача отменена";
+    AddEvent(task, "cancelled", current.Login, $"Задача отменена. Причина: {task.CancellationReason}");
+    foreach (var login in task.Assignees)
+        Notify(task, login, "Задача отменена", $"Руководитель отменил задачу №{task.No}: {task.Title}. Причина: {task.CancellationReason}");
+    Save();
+    Mail(task, "Задача отменена", $"Причина отмены: {task.CancellationReason}");
+    return Results.Ok(task);
+});
+
 app.MapPost("/api/tasks/{id:guid}/acknowledge", (Guid id, string? user) =>
 {
     var current = User(user);
     var task = tasks.FirstOrDefault(x => x.Id == id);
     if (task == null) return Results.NotFound();
+    if (task.IsCancelled) return Results.BadRequest("Задача отменена. Действия по ней недоступны.");
     if (current.Role != "specialist" || !task.Assignees.Contains(current.Login)) return Results.Forbid();
     if (task.Accepted.Contains(current.Login) || task.Submitted.Contains(current.Login))
         return Results.BadRequest("По этой задаче уже передан или принят результат.");
@@ -292,6 +566,7 @@ app.MapPost("/api/tasks/{id:guid}/complete", async (Guid id, HttpRequest httpReq
     var task = tasks.FirstOrDefault(x => x.Id == id);
     var current = User(user);
     if (task == null) return Results.NotFound();
+    if (task.IsCancelled) return Results.BadRequest("Задача отменена. Действия по ней недоступны.");
     if (!task.Assignees.Contains(current.Login) || current.Role != "specialist") return Results.Forbid();
     if (!task.Acknowledged.Contains(current.Login)) return Results.BadRequest("Сначала подтвердите получение задачи кнопкой «Принять к исполнению».");
     if (task.Accepted.Contains(current.Login)) return Results.BadRequest("Руководитель уже принял выполнение этой задачи.");
@@ -358,6 +633,7 @@ app.MapPost("/api/tasks/{id:guid}/accept/{login}", (Guid id, string login, strin
     if (User(user).Role != "manager") return Results.Forbid();
     var task = tasks.FirstOrDefault(x => x.Id == id);
     if (task == null) return Results.NotFound();
+    if (task.IsCancelled) return Results.BadRequest("Задача отменена. Действия по ней недоступны.");
     if (!task.Assignees.Contains(login) || !task.Submitted.Contains(login)) return Results.BadRequest("Нет результата этого специалиста, ожидающего проверки.");
     task.Submitted.Remove(login);
     task.Returned.Remove(login);
@@ -374,6 +650,7 @@ app.MapPost("/api/tasks/{id:guid}/return/{login}", (Guid id, string login, Revie
     if (User(user).Role != "manager") return Results.Forbid();
     var task = tasks.FirstOrDefault(x => x.Id == id);
     if (task == null) return Results.NotFound();
+    if (task.IsCancelled) return Results.BadRequest("Задача отменена. Действия по ней недоступны.");
     if (!task.Assignees.Contains(login) || !task.Submitted.Contains(login)) return Results.BadRequest("Нет результата этого специалиста, ожидающего проверки.");
     task.Submitted.Remove(login);
     task.Accepted.Remove(login);
@@ -391,6 +668,7 @@ app.MapPost("/api/tasks/{id:guid}/extend", (Guid id, ExtendRequest request, stri
     var task = tasks.FirstOrDefault(x => x.Id == id);
     var current = User(user);
     if (task == null) return Results.NotFound();
+    if (task.IsCancelled) return Results.BadRequest("Задача отменена. Действия по ней недоступны.");
     if (!task.Assignees.Contains(current.Login) || current.Role != "specialist") return Results.Forbid();
     if (request.Date == default) return Results.BadRequest("Укажите новую дату.");
     if (task.Submitted.Contains(current.Login) || task.Accepted.Contains(current.Login)) return Results.BadRequest("Нельзя менять срок после передачи результата на проверку или его принятия.");
@@ -420,6 +698,7 @@ app.MapPost("/api/tasks/{id:guid}/decision/{login}", (Guid id, string login, Dec
     if (User(user).Role != "manager") return Results.Forbid();
     var task = tasks.FirstOrDefault(x => x.Id == id);
     if (task == null) return Results.NotFound();
+    if (task.IsCancelled) return Results.BadRequest("Задача отменена. Действия по ней недоступны.");
     var extension = task.Extensions.LastOrDefault(x => x.By == login && x.State == "Ожидает решения");
     if (extension == null) return Results.NotFound("Ожидающий запрос этого специалиста не найден.");
     if (request.Approve)
@@ -479,6 +758,13 @@ app.MapGet("/api/analytics/export/powerpoint", (DateTime? from, DateTime? to, st
     return Results.File(bytes, "application/vnd.openxmlformats-officedocument.presentationml.presentation", $"TaskRegistry_report_{DateTime.Now:yyyyMMdd_HHmm}.pptx");
 });
 app.MapGet("/api/mail", () => Results.Text(File.Exists(mailPath) ? File.ReadAllText(mailPath) : "Пока уведомлений нет."));
+var recurrenceTimer = new System.Threading.Timer(_ =>
+{
+    try { ProcessRecurringSchedules(); }
+    catch (Exception ex) { app.Logger.LogError(ex, "Ошибка обработки повторяющихся задач"); }
+}, null, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+app.Lifetime.ApplicationStopping.Register(() => recurrenceTimer.Dispose());
+
 app.Run();
 
 AnalyticsReport BuildAnalytics(DateTime? from, DateTime? to, string? assignee, string? status, string? category = null, string? priority = null)
@@ -486,7 +772,7 @@ AnalyticsReport BuildAnalytics(DateTime? from, DateTime? to, string? assignee, s
     var today = DateTime.Today;
     var periodFrom = from?.Date ?? new DateTime(today.Year, today.Month, 1);
     var periodTo = to?.Date ?? today;
-    var selected = tasks.Where(t => t.Created.Date >= periodFrom && t.Created.Date <= periodTo).ToList();
+    var selected = tasks.Where(t => !t.IsCancelled && t.Created.Date >= periodFrom && t.Created.Date <= periodTo).ToList();
     if (!string.IsNullOrWhiteSpace(assignee) && assignee != "all")
         selected = selected.Where(t => t.Assignees.Contains(assignee)).ToList();
     if (!string.IsNullOrWhiteSpace(category) && category != "all")
@@ -837,7 +1123,9 @@ byte[] BuildExcel(AnalyticsReport report)
 
 record UserInfo(string Login, string Name, string Email, string Role);
 record CreateTask(string Title, string? Description, DateTime Due, List<string> Assignees, string? Category = null, string? Priority = null);
-record SaveTaskTemplate(string Name, string Title, string? Description, string? Category, string? Priority, int DueDays, List<string>? Assignees);
+record EditTask(string Title, string? Description, DateTime Due, List<string>? Assignees, string? Category = null, string? Priority = null, Dictionary<string, DateTime>? DueBy = null);
+record CancelTaskRequest(string? Reason);
+record SaveTaskTemplate(string Name, string Title, string? Description, string? Category, string? Priority, int DueDays, List<string>? Assignees, bool RepeatEnabled = false, string RepeatMode = "calendar", string RepeatFrequency = "monthly", DateTime RepeatStart = default, int IntervalDays = 30, DateTime? RepeatEndDate = null, int MaxOccurrences = 0);
 class TaskTemplate
 {
     public Guid Id { get; set; }
@@ -850,6 +1138,29 @@ class TaskTemplate
     public List<string> Assignees { get; set; } = new();
     public DateTime Created { get; set; }
     public DateTime Updated { get; set; }
+    public bool RepeatEnabled { get; set; }
+    public bool RepeatPaused { get; set; }
+    public string RepeatMode { get; set; } = "calendar";
+    public string RepeatFrequency { get; set; } = "monthly";
+    public DateTime RepeatStart { get; set; } = DateTime.Today;
+    public int IntervalDays { get; set; } = 30;
+    public DateTime? RepeatEndDate { get; set; }
+    public int MaxOccurrences { get; set; }
+    public int OccurrencesCreated { get; set; }
+    public bool RepeatStopped { get; set; }
+    public bool RepeatCompleted { get; set; }
+    public List<RecurrenceHistoryEntry> RecurrenceHistory { get; set; } = new();
+    public DateTime? NextRun { get; set; }
+    public DateTime? LastRun { get; set; }
+}
+class RecurrenceHistoryEntry
+{
+    public DateTime ScheduledFor { get; set; }
+    public DateTime ProcessedAt { get; set; }
+    public string Action { get; set; } = "";
+    public Guid? TaskId { get; set; }
+    public int? TaskNo { get; set; }
+    public string Details { get; set; } = "";
 }
 record ExtendRequest(DateTime Date, string? Reason);
 record DecisionRequest(bool Approve);
@@ -868,6 +1179,11 @@ class SubmissionFile
 class TaskItem
 {
     public Guid Id { get; set; }
+    public string? RecurrenceKey { get; set; }
+    public bool IsCancelled { get; set; }
+    public DateTime? CancelledAt { get; set; }
+    public string? CancelledBy { get; set; }
+    public string? CancellationReason { get; set; }
     public int No { get; set; }
     public string Title { get; set; } = "";
     public string Description { get; set; } = "";
@@ -892,7 +1208,7 @@ class TaskItem
     public LegacyExtension? Extension { get; set; }
     public List<string> History { get; set; } = new();
     public List<TaskEvent> Events { get; set; } = new();
-    public string Status => Assignees.Count > 0 && Assignees.All(x => Accepted.Contains(x)) ? "Выполнена" : "В работе";
+    public string Status => IsCancelled ? "Отменена" : Assignees.Count > 0 && Assignees.All(x => Accepted.Contains(x)) ? "Выполнена" : "В работе";
 }
 class ExtensionRequest
 {

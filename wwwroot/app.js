@@ -1,5 +1,5 @@
 ﻿const $=id=>document.getElementById(id);
-let current="manager",users=[],allTasks=[],notificationItems=[],templates=[],managerTab="registry",editingTemplateId=null,calendarViewDate=new Date();
+let current="manager",users=[],allTasks=[],notificationItems=[],templates=[],managerTab="registry",editingTemplateId=null,editingTaskId=null,calendarViewDate=new Date();
 const ruDate=new Intl.DateTimeFormat("ru-RU",{day:"2-digit",month:"long",year:"numeric"});
 const taskCategories=["Организация охраны труда","Обучение и инструктажи","Медицинские осмотры","Средства индивидуальной защиты","Специальная оценка условий труда","Производственный контроль и проверки","Расследование происшествий","Документация и отчётность","Прочее"];
 const taskPriorities=["Низкий","Обычный","Высокий","Критический"];
@@ -27,10 +27,40 @@ function setAssigneeValues(values=[]){
   refreshAssigneeFields();
 }
 function localIsoDate(value){const d=value instanceof Date?value:new Date(value);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
+function openTaskEditor(task){
+  if(current!=="manager"||task.isCancelled||isTaskDone(task))return;
+  editingTaskId=task.id;
+  $("form").hidden=false;$("show-create").hidden=true;
+  $("create-heading").textContent="Редактировать задачу №"+task.no;
+  $("create").querySelector('button[type="submit"]').textContent="Сохранить изменения";
+  $("title").value=task.title||"";$("desc").value=task.description||"";
+  $("category").value=task.category||"Прочее";$("priority").value=task.priority||"Обычный";
+  $("due").value=String(task.due||"").slice(0,10);
+  setAssigneeValues(task.assignees||[]);
+  $("edit-due-fields").innerHTML=(task.assignees||[]).map(login=>{
+    const due=(task.dueBy||{})[login]||task.due;
+    return '<label class="field edit-due-item">'+safe(name(login))+'<input type="date" data-edit-due="'+safe(login)+'" value="'+String(due||"").slice(0,10)+'" required></label>';
+  }).join("");
+  $("edit-due-fields").hidden=false;
+  $("form").scrollIntoView({behavior:"smooth",block:"start"});$("title").focus();
+}
+function resetTaskEditor(){
+  editingTaskId=null;$("edit-due-fields").hidden=true;$("edit-due-fields").innerHTML="";
+  $("create-heading").textContent="Поставить задачу";
+  $("create").querySelector('button[type="submit"]').textContent="Создать задачу";
+}
 function renderTemplateAssignees(selected=[]){
   $("template-assignees").innerHTML=users.filter(u=>u.role==="specialist").map(u=>'<label class="template-assignee"><input type="checkbox" value="'+safe(u.login)+'" '+(selected.includes(u.login)?"checked":"")+'><span>'+safe(u.name)+'</span></label>').join("");
 }
 function selectedTemplateAssignees(){return [...$("template-assignees").querySelectorAll('input[type="checkbox"]:checked')].map(x=>x.value);}
+function syncRepeatControls(){
+  const enabled=$("template-repeat-enabled").checked,mode=$("template-repeat-mode").value;
+  $("template-repeat-settings").hidden=!enabled;
+  $("template-repeat-start").required=enabled;
+  $("template-frequency-wrap").hidden=mode==="interval";
+  $("template-interval-wrap").hidden=mode!=="interval";
+  $("template-interval-days").required=enabled&&mode==="interval";
+}
 function openTemplateEditor(template=null,fromTaskForm=false){
   editingTemplateId=template?.id||null;
   const dueValue=$("due").value;let dueDays=template?.dueDays||7;
@@ -41,6 +71,14 @@ function openTemplateEditor(template=null,fromTaskForm=false){
   $("template-category").value=template?.category||(fromTaskForm?$("category").value:"Прочее");
   $("template-priority").value=template?.priority||(fromTaskForm?$("priority").value:"Обычный");
   $("template-days").value=dueDays;
+  $("template-repeat-enabled").checked=!!template?.repeatEnabled;
+  $("template-repeat-mode").value=template?.repeatMode||"calendar";
+  $("template-repeat-frequency").value=template?.repeatFrequency||"monthly";
+  $("template-repeat-start").value=localIsoDate(template?.repeatStart||new Date());
+  $("template-interval-days").value=template?.intervalDays||30;
+  $("template-repeat-end").value=template?.repeatEndDate?localIsoDate(template.repeatEndDate):"";
+  $("template-max-occurrences").value=template?.maxOccurrences||0;
+  syncRepeatControls();
   const assignees=template?.assignees||(fromTaskForm?[...$("assignee-fields").querySelectorAll(".assignee-select")].map(x=>x.value).filter(Boolean):[]);
   renderTemplateAssignees(assignees);
   $("template-editor-title").textContent=template?"Изменить шаблон":"Новый шаблон";
@@ -52,7 +90,13 @@ async function loadTemplates(){
     templates=await api("/api/templates");
     $("templates-list").innerHTML=templates.length?templates.map(t=>{
       const assigned=(t.assignees||[]).map(name).join(", ");
-      return '<article class="template-card" data-template-id="'+t.id+'"><h3>'+safe(t.name)+'</h3><div class="template-card-description"><strong>'+safe(t.title)+'</strong>'+(t.description?"\n"+safe(t.description):"")+'</div><div class="template-card-meta"><span>'+safe(t.category)+'</span><span>'+safe(t.priority)+' приоритет</span><span>'+t.dueDays+' дн.</span></div><div class="template-card-assignees">'+(assigned?"Исполнители по умолчанию: "+safe(assigned):"Исполнители не заданы")+'</div><div class="template-card-actions"><button class="button primary" type="button" data-template-action="use" data-id="'+t.id+'">＋ Создать задачу</button><button class="button secondary" type="button" data-template-action="edit" data-id="'+t.id+'">Изменить</button><button class="button reject" type="button" data-template-action="delete" data-id="'+t.id+'">Удалить</button></div></article>';
+      const terminal=t.repeatStopped||t.repeatCompleted;
+      const repeatLabel=t.repeatStopped?"Расписание остановлено":t.repeatCompleted?"Расписание завершено":t.repeatPaused?"Повторение приостановлено":"Повторение включено";
+      const repeatInfo=t.repeatEnabled?'<div class="template-repeat-status '+(terminal?"muted":"")+'"><strong>'+repeatLabel+'</strong><span>Следующее создание: '+(t.nextRun?date(t.nextRun):"не назначено")+'</span><span>Создано: '+(t.occurrencesCreated||0)+(t.maxOccurrences>0?" из "+t.maxOccurrences:"")+'</span>'+(t.repeatEndDate?'<span>До: '+date(t.repeatEndDate)+'</span>':"")+'</div>':'<div class="template-repeat-status muted">Автоматическое повторение выключено</div>';
+      const history=(t.recurrenceHistory||[]).slice().reverse();
+      const historyHtml=history.length?'<details class="template-recurrence-history"><summary>История повторений ('+history.length+')</summary><ul>'+history.map(h=>'<li><span>'+date(h.scheduledFor)+' · '+(h.processedAt?new Date(h.processedAt).toLocaleString("ru-RU"):"")+'</span><span>'+(h.action==="created"?"Создана задача №"+(h.taskNo||""):h.action==="skipped"?"Пропущено":h.action==="stopped"?"Остановлено":"Событие")+'</span></li>').join("")+'</ul></details>':"";
+      const active=t.repeatEnabled&&!terminal;
+      return '<article class="template-card" data-template-id="'+t.id+'"><h3>'+safe(t.name)+'</h3><div class="template-card-description"><strong>'+safe(t.title)+'</strong>'+(t.description?"\n"+safe(t.description):"")+'</div><div class="template-card-meta"><span>'+safe(t.category)+'</span><span>'+safe(t.priority)+' приоритет</span><span>'+t.dueDays+' дн.</span></div><div class="template-card-assignees">'+(assigned?"Исполнители по умолчанию: "+safe(assigned):"Исполнители не заданы")+'</div>'+repeatInfo+historyHtml+'<div class="template-card-actions"><button class="button primary" type="button" data-template-action="use" data-id="'+t.id+'">＋ Создать задачу</button><button class="button secondary" type="button" data-template-action="edit" data-id="'+t.id+'">Изменить</button>'+(active?'<button class="button secondary" type="button" data-template-action="toggle" data-id="'+t.id+'">'+(t.repeatPaused?"Возобновить":"Приостановить")+'</button>'+(t.repeatPaused?"":'<button class="button secondary" type="button" data-template-action="skip" data-id="'+t.id+'">Пропустить ближайшую</button>')+'<button class="button reject" type="button" data-template-action="stop" data-id="'+t.id+'">Остановить навсегда</button>':"")+'<button class="button reject" type="button" data-template-action="delete" data-id="'+t.id+'">Удалить</button></div></article>';
     }).join(""):'<div class="empty-state">Шаблонов пока нет. Создайте первый шаблон или сохраните заполненную форму задачи.</div>';
   }catch(error){$("templates-list").innerHTML='<div class="empty-state">Не удалось загрузить шаблоны: '+safe(error.message)+'</div>';}
 }
@@ -83,7 +127,7 @@ function hasPendingReview(task){return current==="manager"?(task.assignees||[]).
 function pendingFor(task,login){return [...(task.extensions||[])].reverse().find(x=>x.by===login&&x.state==="Ожидает решения");}
 function latestFor(task,login){return [...(task.extensions||[])].reverse().find(x=>x.by===login);}
 function taskOverdue(task){return (task.assignees||[]).some(login=>isOverdue(task,login));}
-function updateStats(tasks){const done=tasks.filter(isTaskDone).length;const review=tasks.filter(t=>!isTaskDone(t)&&hasPendingReview(t)).length;const overdue=tasks.filter(t=>!isTaskDone(t)&&!hasPendingReview(t)&&taskOverdue(t)).length;const active=tasks.length-done-review-overdue;$("stat-total").textContent=tasks.length;$("stat-active").textContent=active;$("stat-review").textContent=review;$("stat-overdue").textContent=overdue;$("stat-done").textContent=done;$("record-count").textContent=`${tasks.length} ${tasks.length===1?"задача":tasks.length>=2&&tasks.length<=4?"задачи":"задач"}`;}
+function updateStats(tasks){tasks=tasks.filter(t=>!t.isCancelled);const done=tasks.filter(isTaskDone).length;const review=tasks.filter(t=>!isTaskDone(t)&&hasPendingReview(t)).length;const overdue=tasks.filter(t=>!isTaskDone(t)&&!hasPendingReview(t)&&taskOverdue(t)).length;const active=tasks.length-done-review-overdue;$("stat-total").textContent=tasks.length;$("stat-active").textContent=active;$("stat-review").textContent=review;$("stat-overdue").textContent=overdue;$("stat-done").textContent=done;$("record-count").textContent=`${tasks.length} ${tasks.length===1?"задача":tasks.length>=2&&tasks.length<=4?"задачи":"задач"}`;}
 async function init(){
   try{
     users=await(await fetch("/api/users")).json();
@@ -92,7 +136,7 @@ async function init(){
     $("user").onchange=()=>{current=$("user").value;managerTab="registry";$("notification-panel").hidden=true;$("notification-toggle").setAttribute("aria-expanded","false");draw();};
     $("home-link").onclick=()=>{
       managerTab="registry";
-      $("form").hidden=true;
+      $("form").hidden=true;resetTaskEditor();
       $("show-create").hidden=current!=="manager";
       $("template-quick-panel").hidden=true;
       $("template-form").hidden=true;
@@ -153,11 +197,13 @@ async function init(){
     ["calendar-assignee","calendar-category","calendar-priority"].forEach(id=>$(id).addEventListener("change",renderCalendar));
     $("calendar-grid").addEventListener("click",e=>{const item=e.target.closest("button[data-calendar-task]");if(!item)return;const id=item.dataset.calendarTask;managerTab="registry";$("search").value="";$("filter").value="all";$("assignee-filter").value="all";$("category-filter").value="all";$("priority-filter").value="all";applyManagerTab();renderTasks();const target=document.querySelector(`[data-task-id="${id}"]`);target?.scrollIntoView({behavior:"smooth",block:"center"});if(target){target.classList.add("notification-target");setTimeout(()=>target.classList.remove("notification-target"),1800);}});
     $("template-new").onclick=()=>openTemplateEditor();
+    $("template-repeat-enabled").onchange=syncRepeatControls;
+    $("template-repeat-mode").onchange=syncRepeatControls;
     $("template-cancel").onclick=()=>{$("template-form").hidden=true;editingTemplateId=null;};
     $("save-as-template").onclick=()=>{openTemplateEditor(null,true);setManagerTab("templates");};
     $("template-form").onsubmit=async e=>{
       e.preventDefault();const button=$("template-save");button.disabled=true;
-      const payload={name:$("template-name").value.trim(),title:$("template-title").value.trim(),description:$("template-description").value,category:$("template-category").value,priority:$("template-priority").value,dueDays:Number($("template-days").value),assignees:selectedTemplateAssignees()};
+      const payload={name:$("template-name").value.trim(),title:$("template-title").value.trim(),description:$("template-description").value,category:$("template-category").value,priority:$("template-priority").value,dueDays:Number($("template-days").value),assignees:selectedTemplateAssignees(),repeatEnabled:$("template-repeat-enabled").checked,repeatMode:$("template-repeat-mode").value,repeatFrequency:$("template-repeat-frequency").value,repeatStart:$("template-repeat-start").value+"T00:00:00",intervalDays:Number($("template-interval-days").value),repeatEndDate:$("template-repeat-end").value?$("template-repeat-end").value+"T00:00:00":null,maxOccurrences:Number($("template-max-occurrences").value)||0};
       try{const url=editingTemplateId?"/api/templates/"+editingTemplateId:"/api/templates";await api(url,{method:editingTemplateId?"PUT":"POST",body:JSON.stringify(payload)});$("template-form").hidden=true;editingTemplateId=null;await loadTemplates();}
       catch(error){alert(error.message);}finally{button.disabled=false;}
     };
@@ -167,6 +213,9 @@ async function init(){
       const action=button.dataset.templateAction;
       if(action==="use"){applyTaskTemplate(template);return;}
       if(action==="edit"){openTemplateEditor(template);return;}
+      if(action==="toggle"){button.disabled=true;try{await api("/api/templates/"+template.id+"/recurrence/toggle",{method:"POST"});await loadTemplates();}catch(error){alert(error.message);button.disabled=false;}return;}
+      if(action==="skip"&&confirm("Пропустить ближайшее повторение шаблона «"+template.name+"»? Задача за эту дату создана не будет.")){button.disabled=true;try{await api("/api/templates/"+template.id+"/recurrence/skip",{method:"POST"});await loadTemplates();}catch(error){alert(error.message);button.disabled=false;}return;}
+      if(action==="stop"&&confirm("Остановить расписание «"+template.name+"» навсегда? Уже созданные задачи останутся в реестре.")){button.disabled=true;try{await api("/api/templates/"+template.id+"/recurrence/stop",{method:"POST"});await loadTemplates();}catch(error){alert(error.message);button.disabled=false;}return;}
       if(action==="delete"&&confirm("Удалить шаблон «"+template.name+"»? Созданные ранее задачи не изменятся.")){
         button.disabled=true;try{await api("/api/templates/"+template.id,{method:"DELETE"});await loadTemplates();}catch(error){alert(error.message);button.disabled=false;}
       }
@@ -199,11 +248,20 @@ async function init(){
       applyTaskTemplate(template);
     };
     $("quick-template-close").onclick=()=>$("template-quick-panel").hidden=true;
-    $("show-create").onclick=()=>{$("form").hidden=false;$("show-create").hidden=true;$("title").focus();};
-    $("cancel-create").onclick=()=>{ $("form").hidden=true;$("show-create").hidden=false; };
+    $("show-create").onclick=()=>{resetTaskEditor();$("form").hidden=false;$("show-create").hidden=true;$("title").focus();};
+    $("cancel-create").onclick=()=>{$("form").hidden=true;$("show-create").hidden=false;resetTaskEditor();};
 
     $("today").textContent=ruDate.format(new Date());
-    $("create").onsubmit=async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{await api("/api/tasks",{method:"POST",body:JSON.stringify({title:$("title").value,description:$("desc").value,due:$("due").value,category:$("category").value,priority:$("priority").value,assignees:[...$("assignee-fields").querySelectorAll(".assignee-select")].map(o=>o.value).filter(Boolean)})});e.target.reset();$("category").value="Прочее";$("priority").value="Обычный";setAssigneeValues([]);$("form").hidden=true;$("show-create").hidden=false;$("filter").value="active";await draw();}catch(error){alert(error.message);}finally{button.disabled=false;}};
+    $("create").onsubmit=async e=>{
+      e.preventDefault();const button=$("create").querySelector('button[type="submit"]');button.disabled=true;
+      const assignees=[...$("assignee-fields").querySelectorAll(".assignee-select")].map(o=>o.value).filter(Boolean);
+      const dueBy=Object.fromEntries([...$("edit-due-fields").querySelectorAll("[data-edit-due]")].map(input=>[input.dataset.editDue,input.value]));
+      const payload={title:$("title").value,description:$("desc").value,due:$("due").value,category:$("category").value,priority:$("priority").value,assignees,dueBy};
+      try{
+        await api(editingTaskId?"/api/tasks/"+editingTaskId:"/api/tasks",{method:editingTaskId?"PUT":"POST",body:JSON.stringify(payload)});
+        e.target.reset();$("category").value="Прочее";$("priority").value="Обычный";setAssigneeValues([]);$("form").hidden=true;$("show-create").hidden=false;resetTaskEditor();$("filter").value="active";await draw();
+      }catch(error){alert(error.message);}finally{button.disabled=false;}
+    };
     ["search","filter","assignee-filter","category-filter","priority-filter"].forEach(id=>$(id).addEventListener(id==="search"?"input":"change",renderTasks));
     await draw();
   }catch(error){$("tasks").innerHTML=`<div class="empty-state">Не удалось загрузить приложение: ${safe(error.message)}</div>`;}
@@ -220,6 +278,9 @@ async function draw(){
   try{
     allTasks=await api("/api/tasks");
     const manager=current==="manager";
+    const cancelledOption=$("filter").querySelector('option[value="cancelled"]');
+    cancelledOption.hidden=!manager;
+    if(!manager&&$("filter").value==="cancelled")$("filter").value="active";
     if(!manager){$("form").hidden=true;$("show-create").hidden=true;}else if($("form").hidden){$("show-create").hidden=false;}
     $("assignee-filter-wrap").hidden=!manager;$("stats").hidden=!manager;
     $("welcome-title").textContent=manager?"Задачи службы ОТ":"Мои задачи";
@@ -255,7 +316,7 @@ function setManagerTab(tab){
 }
 function calendarEntries(){
   const assignee=$("calendar-assignee").value,category=$("calendar-category").value,priority=$("calendar-priority").value;
-  return allTasks.flatMap(task=>(task.assignees||[]).filter(login=>assignee==="all"||login===assignee).map(login=>{
+  return allTasks.filter(task=>!task.isCancelled).flatMap(task=>(task.assignees||[]).filter(login=>assignee==="all"||login===assignee).map(login=>{
     const due=(task.dueBy||{})[login]||task.due;
     const status=ownAccepted(task,login)?"done":ownSubmitted(task,login)?"review":isOverdue(task,login)?"overdue":"active";
     return {task,login,dueKey:String(due||"").slice(0,10),status};
@@ -404,6 +465,9 @@ async function exportAnalytics(){
 function renderTasks(){
   const manager=current==="manager",term=$("search").value.trim().toLocaleLowerCase("ru-RU"),filter=$("filter").value,assignee=$("assignee-filter").value,category=$("category-filter").value,priority=$("priority-filter").value;
   let tasks=allTasks.filter(task=>{
+    const cancelled=!!task.isCancelled;
+    if(filter==="cancelled"){if(!manager||!cancelled)return false;}
+    else if(cancelled)return false;
     const done=isTaskDone(task),review=hasPendingReview(task),overdue=!done&&!review&&taskOverdue(task);
     if(filter==="active"&&(done||review))return false;
     if(filter==="review"){
@@ -426,8 +490,9 @@ function renderTasks(){
 }
 function renderTask(task){
   const manager=current==="manager",done=isTaskDone(task),review=hasPendingReview(task),overdue=!done&&!review&&taskOverdue(task);
-  const status=done?"Завершена":review?"На проверке":overdue?"Просрочена":"В работе";
-  const statusClass=done?"ok":review?"warn":overdue?"danger":"";
+  const cancelled=!!task.isCancelled;
+  const status=cancelled?"Отменена":done?"Завершена":review?"На проверке":overdue?"Просрочена":"В работе";
+  const statusClass=cancelled||overdue?"danger":done?"ok":review?"warn":"";
   const people=task.assignees.map(login=>{
     const ownDue=(task.dueBy||{})[login]||task.due,isSubmitted=ownSubmitted(task,login),isAccepted=ownAccepted(task,login),isReturned=ownReturned(task,login),pending=pendingFor(task,login),last=latestFor(task,login),late=isOverdue(task,login);
     const acknowledged=(task.acknowledged||[]).includes(login);
@@ -442,8 +507,8 @@ function renderTask(task){
     if(reviewNote)html+=`<div class="request review-note"><strong>Замечания руководителя:</strong> ${safe(reviewNote)}</div>`;
     const submittedFiles=(task.submissionFiles||{})[login]||[];
     if(submittedFiles.length)html+=`<div class="request submitted-files"><strong>Приложенные результаты:</strong><ul>${submittedFiles.map(f=>`<li><a href="/api/tasks/${task.id}/files/${encodeURIComponent(login)}/${f.id}?user=${encodeURIComponent(current)}" target="_blank" rel="noopener">${safe(f.originalName)}</a> <span class="muted">(${(f.size/1024/1024).toFixed(2)} МБ)</span></li>`).join("")}</ul></div>`;
-    if(manager&&pending)html+=`<div class="action"><button class="button primary" data-action="decision" data-id="${task.id}" data-login="${safe(login)}" data-approve="true">Согласовать продление</button><button class="button reject" data-action="decision" data-id="${task.id}" data-login="${safe(login)}" data-approve="false">Отклонить</button></div>`;
-    if(manager&&isSubmitted)html+=`<div class="action review-actions"><button class="button primary" data-action="accept" data-id="${task.id}" data-login="${safe(login)}">Принять работу</button><button class="button reject" data-action="return" data-id="${task.id}" data-login="${safe(login)}">Вернуть на доработку</button></div>`;
+    if(manager&&!cancelled&&pending)html+=`<div class="action"><button class="button primary" data-action="decision" data-id="${task.id}" data-login="${safe(login)}" data-approve="true">Согласовать продление</button><button class="button reject" data-action="decision" data-id="${task.id}" data-login="${safe(login)}" data-approve="false">Отклонить</button></div>`;
+    if(manager&&!cancelled&&isSubmitted)html+=`<div class="action review-actions"><button class="button primary" data-action="accept" data-id="${task.id}" data-login="${safe(login)}">Принять работу</button><button class="button reject" data-action="return" data-id="${task.id}" data-login="${safe(login)}">Вернуть на доработку</button></div>`;
     if(!manager&&!isAccepted&&!isSubmitted&&!acknowledged)
       html+=`<div class="action"><button class="button primary" data-action="acknowledge" data-id="${task.id}">Принять к исполнению</button></div>`;
     if(!manager&&!isAccepted&&!isSubmitted&&acknowledged){
@@ -454,12 +519,21 @@ function renderTask(task){
   }).join("");
   const overdueClass=overdue?"overdue-task":done?"completed-task":"";
   const tags=`<div class="task-tags"><span class="task-tag category-tag">${safe(task.category||"Прочее")}</span><span class="task-tag priority-${({ "Низкий":"low","Обычный":"normal","Высокий":"high","Критический":"critical" })[task.priority||"Обычный"]}">${safe(task.priority||"Обычный")} приоритет</span></div>`;
-  return `<article data-task-id="${task.id}" class="task ${overdueClass}"><div class="task-top"><div><h3><span class="task-number">№${task.no}</span>${safe(task.title)}</h3>${tags}</div><span class="task-status ${statusClass}">${status}</span></div>${task.description?`<p class="task-description">${safe(task.description)}</p>`:""}<div class="people-title">${manager?"Исполнители и контроль результатов":"Мой срок и состояние выполнения"}</div><div class="people-grid">${people}</div><div class="task-footer"><button class="button secondary history-toggle" type="button" data-action="history" data-id="${task.id}" aria-expanded="false">История задачи</button><span class="muted">Создана: ${date(task.created)}</span></div><div class="history-panel" id="history-${task.id}" hidden></div></article>`;
+  const managerActions=manager&&!done&&!cancelled?'<div class="task-manager-actions"><button class="button secondary" type="button" data-action="edit-task" data-id="'+task.id+'">Редактировать</button><button class="button reject" type="button" data-action="cancel-task" data-id="'+task.id+'">Отменить задачу</button></div>':"";
+  const cancelledNote=cancelled?'<div class="task-cancelled-note">Отменена: '+date(task.cancelledAt)+'. Причина: '+safe(task.cancellationReason||"Не указана")+'</div>':"";
+  return `<article data-task-id="${task.id}" class="task ${overdueClass} ${cancelled?"cancelled-task":""}"><div class="task-top"><div><h3><span class="task-number">№${task.no}</span>${safe(task.title)}</h3>${tags}</div><span class="task-status ${statusClass}">${status}</span></div>${task.description?`<p class="task-description">${safe(task.description)}</p>`:""}${cancelledNote}<div class="people-title">${manager?"Исполнители и контроль результатов":"Мой срок и состояние выполнения"}</div><div class="people-grid">${people}</div><div class="task-footer"><button class="button secondary history-toggle" type="button" data-action="history" data-id="${task.id}" aria-expanded="false">История задачи</button><span class="muted">Создана: ${date(task.created)}</span></div>${managerActions}<div class="history-panel" id="history-${task.id}" hidden></div></article>`;
 }
 $("tasks").addEventListener("click",async e=>{
   const button=e.target.closest("button[data-action]");if(!button)return;
   const {action,id,login,approve}=button.dataset;button.disabled=true;
   try{
+    if(action==="edit-task"){const task=allTasks.find(x=>x.id===id);if(task)openTaskEditor(task);return;}
+    if(action==="cancel-task"){
+      const reason=prompt("Укажите причину отмены задачи №"+(allTasks.find(x=>x.id===id)?.no||"")+":","Задача создана по ошибке или необходимость отпала");
+      if(reason===null)return;
+      if(!confirm("Отменить задачу? Она исчезнет из активного списка, но история и вложения сохранятся."))return;
+      await api("/api/tasks/"+id+"/cancel",{method:"POST",body:JSON.stringify({reason})});
+    }
     if(action==="history"){
       const panel=$(`history-${id}`);
       const opening=panel.hidden;
