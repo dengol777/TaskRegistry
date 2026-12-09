@@ -9,6 +9,18 @@
 .file-pick{display:flex;align-items:center;gap:8px;flex:1 1 220px;min-width:180px;padding:8px 10px;border:1px dashed #b9c8d6;border-radius:8px;background:#f8fafc;color:#53677a;font-size:12px;cursor:pointer}
 .file-pick input{min-width:0;max-width:100%;border:0;padding:0;min-height:auto;font-size:11px;background:transparent}
 .submitted-files ul{margin:5px 0 0;padding-left:18px}.submitted-files a{color:var(--blue);overflow-wrap:anywhere}
+/* Управление вложениями */
+.selected-file-list{display:grid;gap:6px;flex:1 1 100%;min-width:0}
+.selected-file-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 9px;border:1px solid #e3eaf0;border-radius:7px;background:#f8fafc;font-size:12px;min-width:0}
+.selected-file-item>span{min-width:0;overflow-wrap:anywhere}
+.file-remove-button,.file-delete-button{flex-shrink:0;padding:5px 9px!important;min-height:30px!important;font-size:11px!important}
+.submitted-files li{padding:3px 0;overflow-wrap:anywhere}
+.submitted-files .file-delete-button{margin-left:7px}
+@media(max-width:600px){
+ .selected-file-item{align-items:flex-start}
+ .selected-file-item .button{width:auto;min-width:65px}
+ .submitted-files .file-delete-button{margin:5px 0 5px 5px}
+}
 
 /* Версия 0.6: широкая рабочая область и компактные карточки */
 .registry-actions{display:flex;align-items:center;gap:10px}
@@ -269,3 +281,198 @@
 .task-cancelled-note{margin:10px 0;padding:9px 11px;border-radius:8px;background:#fff2f0;color:#9c4943;font-size:11px;line-height:1.5}
 .cancelled-task{border-color:#e8c7c3;background:#fffdfd}
 @media(max-width:600px){.task-manager-actions{display:grid;grid-template-columns:1fr 1fr}.task-manager-actions .button{width:100%}}
+
+/* Авторизация и первичная настройка */
+.auth-screen{
+  display:grid;
+  place-items:center;
+  min-height:calc(100vh - 154px);
+  padding:38px 20px 55px;
+  box-sizing:border-box;
+}
+.auth-card{
+  width:min(100%,460px);
+  padding:32px;
+  box-sizing:border-box;
+  background:#fff;
+  border:1px solid #e3eaf0;
+  border-radius:16px;
+  box-shadow:0 12px 38px rgba(30,55,78,.10);
+}
+.auth-card .eyebrow{
+  margin-bottom:12px;
+  color:#71869a;
+  font-size:10px;
+  font-weight:700;
+  letter-spacing:1.2px;
+}
+.auth-card h1{
+  margin:0 0 10px;
+  color:#263f55;
+  font-size:25px;
+  line-height:1.3;
+}
+.auth-card>p{
+  margin:0 0 25px;
+  color:#718092;
+  font-size:13px;
+  line-height:1.6;
+}
+.auth-form{
+  display:grid;
+  gap:17px;
+}
+.auth-form[hidden],
+.auth-error[hidden]{
+  display:none!important;
+}
+.auth-form label{
+  display:grid;
+  gap:7px;
+  margin:0;
+  color:#40566a;
+  font-size:12px;
+  font-weight:600;
+}
+.auth-form input{
+  width:100%;
+  min-height:43px;
+  padding:10px 12px;
+  box-sizing:border-box;
+  border:1px solid #d6e0e8;
+  border-radius:8px;
+  background:#fbfcfd;
+  color:#263f55;
+  font:inherit;
+  font-size:14px;
+  outline:none;
+  transition:border-color .2s,box-shadow .2s;
+}
+.auth-form input:focus{
+  border-color:#397da8;
+  box-shadow:0 0 0 3px rgba(57,125,168,.12);
+  background:#fff;
+}
+.auth-form .button{
+  width:100%;
+  min-height:45px;
+  margin-top:3px;
+  font-size:13px;
+}
+.auth-error{
+  margin-top:17px;
+  padding:11px 13px;
+  border:1px solid #f0d0cc;
+  border-radius:8px;
+  background:#fff3f1;
+  color:#a1433d;
+  font-size:12px;
+  line-height:1.5;
+}
+.current-user{
+  display:flex;
+  align-items:center;
+  gap:12px;
+}
+.profile-trigger{
+  position:relative;
+  border:0;
+  padding:7px 3px;
+  background:transparent;
+  color:#fff;
+  font:inherit;
+  font-weight:650;
+  cursor:pointer;
+  border-radius:5px;
+}
+.profile-trigger:hover,
+.profile-trigger:focus-visible{
+  color:#d7eee1;
+  text-decoration:underline;
+  text-underline-offset:4px;
+  outline:none;
+}
+.profile-trigger::after{
+  content:"Мой профиль";
+  position:absolute;
+  z-index:30;
+  top:calc(100% + 9px);
+  left:50%;
+  transform:translateX(-50%) translateY(-3px);
+  padding:6px 10px;
+  border-radius:6px;
+  background:#173b55;
+  color:#fff;
+  font-size:11px;
+  font-weight:500;
+  white-space:nowrap;
+  opacity:0;
+  visibility:hidden;
+  pointer-events:none;
+  transition:opacity .15s ease,transform .15s ease;
+}
+.profile-trigger:hover::after,
+.profile-trigger:focus-visible::after{
+  opacity:1;
+  visibility:visible;
+  transform:translateX(-50%) translateY(0);
+}
+@media(max-width:600px){
+  .auth-screen{
+    min-height:calc(100vh - 120px);
+    padding:25px 14px 35px;
+  }
+  .auth-card{
+    padding:24px 19px;
+    border-radius:13px;
+  }
+  .auth-card h1{font-size:22px}
+}
+
+/* Управление пользователями */
+.users-panel{display:grid;gap:26px}
+.user-editor,.users-list-section{
+  padding:22px;
+  border:1px solid #e3eaf0;
+  border-radius:12px;
+  background:#fff;
+}
+.user-editor h3,.users-list-section h3{margin:0;color:#29445b;font-size:16px}
+.user-form-grid{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:16px;
+  margin-top:20px;
+}
+.user-form-grid .field{display:grid;gap:7px;color:#40566a;font-size:12px;font-weight:600}
+.user-form-grid input{
+  width:100%;min-height:42px;padding:10px 12px;box-sizing:border-box;
+  border:1px solid #d6e0e8;border-radius:8px;background:#fbfcfd;
+  color:#263f55;font:inherit;font-size:14px;
+}
+.user-form-grid input:focus{outline:none;border-color:#397da8;box-shadow:0 0 0 3px rgba(57,125,168,.12)}
+.user-editor .form-actions{margin-top:18px}
+.user-form-message{
+  margin-top:14px;padding:11px 13px;border-radius:8px;
+  background:#edf6f0;color:#267347;font-size:13px;
+}
+.users-list-section .section-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
+.users-list{display:grid;gap:10px}
+.user-card{
+  display:flex;align-items:center;justify-content:space-between;gap:18px;
+  padding:16px;border:1px solid #e6edf2;border-radius:10px;background:#fbfcfd;
+}
+.user-card-info{display:grid;gap:5px;min-width:0}
+.user-card-info strong{color:#29445b;font-size:14px}
+.user-card-info span{color:#718092;font-size:12px;overflow-wrap:anywhere}
+.user-status{
+  flex-shrink:0;padding:6px 10px;border-radius:20px;
+  font-size:11px;font-weight:700;
+}
+.user-status.active{background:#e8f5ed;color:#267347}
+.user-status.inactive{background:#fceeed;color:#a1433d}
+@media(max-width:650px){
+  .user-form-grid{grid-template-columns:1fr}
+  .user-editor,.users-list-section{padding:16px}
+  .user-card{align-items:flex-start;flex-direction:column;gap:10px}
+}

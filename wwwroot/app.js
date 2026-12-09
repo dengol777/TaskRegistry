@@ -1,5 +1,6 @@
-﻿const $=id=>document.getElementById(id);
-let current="manager",users=[],allTasks=[],notificationItems=[],templates=[],managerTab="registry",editingTemplateId=null,editingTaskId=null,calendarViewDate=new Date();
+const $=id=>document.getElementById(id);
+let current="",currentRole="",users=[],allTasks=[],notificationItems=[],templates=[],managerTab="registry",editingTemplateId=null,editingTaskId=null,calendarViewDate=new Date();
+const selectedFilesByTask=new Map();
 const ruDate=new Intl.DateTimeFormat("ru-RU",{day:"2-digit",month:"long",year:"numeric"});
 const taskCategories=["Организация охраны труда","Обучение и инструктажи","Медицинские осмотры","Средства индивидуальной защиты","Специальная оценка условий труда","Производственный контроль и проверки","Расследование происшествий","Документация и отчётность","Прочее"];
 const taskPriorities=["Низкий","Обычный","Высокий","Критический"];
@@ -28,7 +29,7 @@ function setAssigneeValues(values=[]){
 }
 function localIsoDate(value){const d=value instanceof Date?value:new Date(value);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
 function openTaskEditor(task){
-  if(current!=="manager"||task.isCancelled||isTaskDone(task))return;
+  if(currentRole!=="manager"||task.isCancelled||isTaskDone(task))return;
   editingTaskId=task.id;
   $("form").hidden=false;$("show-create").hidden=true;
   $("create-heading").textContent="Редактировать задачу №"+task.no;
@@ -100,21 +101,109 @@ async function loadTemplates(){
     }).join(""):'<div class="empty-state">Шаблонов пока нет. Создайте первый шаблон или сохраните заполненную форму задачи.</div>';
   }catch(error){$("templates-list").innerHTML='<div class="empty-state">Не удалось загрузить шаблоны: '+safe(error.message)+'</div>';}
 }
-function applyTaskTemplate(template){
+async function loadUsers(){
+  try{
+    users=await api("/api/users");
+    const specialists=users.filter(u=>u.role==="specialist");
+    $("users-count").textContent="Специалистов: "+specialists.length;
+    $("users-list").innerHTML=specialists.length?specialists.map(u=>
+      '<article class="user-card">'+
+        '<div class="user-card-info">'+
+          '<strong>'+safe(u.name||"ФИО не указано")+'</strong>'+
+          '<span>Логин: '+safe(u.login)+'</span>'+
+          '<span>Электронная почта: '+safe(u.email||"—")+'</span>'+
+          '<span>Предприятие: '+safe(u.enterprise||"—")+'</span>'+
+          '<span>Должность: '+safe(u.position||"—")+'</span>'+
+        '</div>'+
+        '<span class="user-status '+(u.isActive?"active":"inactive")+'">'+(u.isActive?"Активна":"Заблокирована")+'</span>'+
+        '<button class="button secondary user-edit-button" type="button" data-user-action="edit" data-login="'+safe(u.login)+'">Редактировать</button>'+
+      '</article>'
+    ).join(""):'<div class="empty-state">Специалисты ещё не добавлены. Создайте первую учётную запись.</div>';
+
+    const options=specialists.filter(u=>u.isActive).map(u=>'<option value="'+safe(u.login)+'">'+safe(u.name)+'</option>').join("");
+    $("assignee-filter").innerHTML='<option value="all">Все специалисты</option>'+options;
+    $("analytics-assignee").innerHTML='<option value="all">Все специалисты</option>'+options;
+    $("calendar-assignee").innerHTML='<option value="all">Все специалисты</option>'+options;
+    refreshAssigneeFields();
+  }catch(error){
+    $("users-list").innerHTML='<div class="empty-state">Не удалось загрузить пользователей: '+safe(error.message)+'</div>';
+  }
+}function openUserEditor(login){
+  const user=users.find(u=>u.login===login&&u.role==="specialist");
+  if(!user)return;
+  $("user-edit-form").reset();
+  $("edit-user-login").value=user.login;
+  $("edit-user-surname").value=user.surname||"";
+  $("edit-user-firstname").value=user.firstName||"";
+  $("edit-user-patronymic").value=user.patronymic||"";
+  $("edit-user-email").value=user.email||"";
+  $("edit-user-enterprise").value=user.enterprise||"";
+  $("edit-user-position").value=user.position||"";
+  $("edit-user-password").value="";
+  $("edit-user-active").checked=!!user.isActive;
+  $("user-edit-message").hidden=true;
+  $("user-edit-form").hidden=false;
+  $("user-edit-form").scrollIntoView({behavior:"smooth",block:"start"});
+  $("edit-user-surname").focus();
+}
+function closeUserEditor(){
+  $("user-edit-form").hidden=true;
+  $("user-edit-form").reset();
+}async function createSpecialist(event){
+  event.preventDefault();
+  const button=$("user-create-form").querySelector('button[type="submit"]');
+  const message=$("user-form-message");
+  button.disabled=true;
+  message.hidden=true;
+  const payload={
+    surname:$("new-user-surname").value.trim(),
+    firstName:$("new-user-firstname").value.trim(),
+    patronymic:$("new-user-patronymic").value.trim(),
+    email:$("new-user-email").value.trim(),
+    enterprise:$("new-user-enterprise").value.trim(),
+    position:$("new-user-position").value.trim(),
+    password:$("new-user-password").value
+  };
+  try{
+    await api("/api/users",{method:"POST",body:JSON.stringify(payload)});
+    $("user-create-form").reset();
+    message.textContent="Учётная запись специалиста успешно создана.";
+    message.hidden=false;
+    await loadUsers();
+  }catch(error){
+    message.textContent="Не удалось создать учётную запись: "+error.message;
+    message.hidden=false;
+  }finally{
+    button.disabled=false;
+  }
+}function applyTaskTemplate(template){
   managerTab="registry";applyManagerTab();$("form").hidden=false;$("show-create").hidden=true;
   $("title").value=template.title||"";$("desc").value=template.description||"";$("category").value=template.category||"Прочее";$("priority").value=template.priority||"Обычный";
   const due=new Date();due.setHours(0,0,0,0);due.setDate(due.getDate()+Math.max(1,Number(template.dueDays)||7));$("due").value=localIsoDate(due);
   setAssigneeValues(template.assignees||[]);$("title").focus();
 }
+let csrfToken="";
+
+async function refreshCsrfToken(){
+  const response=await fetch("/api/auth/csrf",{credentials:"same-origin",cache:"no-store"});
+  if(!response.ok)throw Error("Не удалось получить защитный токен.");
+  const data=await response.json();
+  if(!data.token)throw Error("Сервер не выдал защитный токен.");
+  csrfToken=data.token;
+}
+
 function api(url,opts={}){
+  const method=(opts.method||"GET").toUpperCase();
+  const isUnsafe=!["GET","HEAD","OPTIONS","TRACE"].includes(method);
+  if(isUnsafe&&!csrfToken)throw Error("Защитный токен не получен. Обновите страницу.");
   const isForm=opts.body instanceof FormData;
   const headers={...(isForm?{}:{"Content-Type":"application/json"}),...(opts.headers||{})};
-  return fetch(url+(url.includes("?")?"&":"?")+"user="+encodeURIComponent(current),{...opts,headers}).then(async response=>{
+  if(isUnsafe)headers["X-CSRF-TOKEN"]=csrfToken;
+  return fetch(url,{...opts,headers,credentials:"same-origin"}).then(async response=>{
     if(!response.ok)throw Error((await response.text())||`Ошибка ${response.status}`);
     const type=response.headers.get("content-type")||"";return type.includes("application/json")?response.json():response.text();
   });
-}
-function safe(value){return String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+}function safe(value){return String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 function name(login){return users.find(u=>u.login===login)?.name||login;}
 function date(value){if(!value)return "—";const s=String(value).slice(0,10).split("T")[0];const [y,m,d]=s.split("-").map(Number);return y&&m&&d?new Date(y,m-1,d).toLocaleDateString("ru-RU"):"—";}
 function dayStart(value){const s=String(value||"").slice(0,10);const [y,m,d]=s.split("-").map(Number);return y&&m&&d?new Date(y,m-1,d).setHours(0,0,0,0):Infinity;}
@@ -122,22 +211,206 @@ function ownSubmitted(task,login=current){return (task.submitted||[]).includes(l
 function ownAccepted(task,login=current){return (task.accepted||[]).includes(login);}
 function ownReturned(task,login=current){return (task.returned||[]).includes(login);}
 function isOverdue(task,login){return !ownSubmitted(task,login)&&!ownAccepted(task,login)&&dayStart((task.dueBy||{})[login]||task.due)<new Date().setHours(0,0,0,0);}
-function isTaskDone(task){return current==="manager"?(task.assignees||[]).length>0&&task.assignees.every(login=>ownAccepted(task,login)):ownAccepted(task);}
-function hasPendingReview(task){return current==="manager"?(task.assignees||[]).some(login=>ownSubmitted(task,login)&&!ownAccepted(task,login)):ownSubmitted(task)&&!ownAccepted(task);}
+function isTaskDone(task){return currentRole==="manager"?(task.assignees||[]).length>0&&task.assignees.every(login=>ownAccepted(task,login)):ownAccepted(task);}
+function hasPendingReview(task){return currentRole==="manager"?(task.assignees||[]).some(login=>ownSubmitted(task,login)&&!ownAccepted(task,login)):ownSubmitted(task)&&!ownAccepted(task);}
 function pendingFor(task,login){return [...(task.extensions||[])].reverse().find(x=>x.by===login&&x.state==="Ожидает решения");}
 function latestFor(task,login){return [...(task.extensions||[])].reverse().find(x=>x.by===login);}
 function taskOverdue(task){return (task.assignees||[]).some(login=>isOverdue(task,login));}
 function updateStats(tasks){tasks=tasks.filter(t=>!t.isCancelled);const done=tasks.filter(isTaskDone).length;const review=tasks.filter(t=>!isTaskDone(t)&&hasPendingReview(t)).length;const overdue=tasks.filter(t=>!isTaskDone(t)&&!hasPendingReview(t)&&taskOverdue(t)).length;const active=tasks.length-done-review-overdue;$("stat-total").textContent=tasks.length;$("stat-active").textContent=active;$("stat-review").textContent=review;$("stat-overdue").textContent=overdue;$("stat-done").textContent=done;$("record-count").textContent=`${tasks.length} ${tasks.length===1?"задача":tasks.length>=2&&tasks.length<=4?"задачи":"задач"}`;}
+async function openProfile(){
+  try{
+    const profile=await api("/api/profile");
+    $("profile-login").value=profile.login||"";
+    $("profile-surname").value=profile.surname||"";
+    $("profile-firstname").value=profile.firstName||"";
+    $("profile-patronymic").value=profile.patronymic||"";
+    $("profile-email").value=profile.email||"";
+    $("profile-enterprise").value=profile.enterprise||"";
+    $("profile-position").value=profile.position||"";
+    $("profile-form-message").hidden=true;
+    $("profile-password-message").hidden=true;
+    $("profile-password-form").reset();
+    $("registry-panel").hidden=true;
+    $("analytics-panel").hidden=true;
+    $("templates-panel").hidden=true;
+    $("users-panel").hidden=true;
+    $("calendar-panel").hidden=true;
+    $("profile-panel").hidden=false;
+    $("mail-panel").hidden=true;
+    $("profile-surname").focus();
+  }catch(error){
+    alert("Не удалось открыть профиль: "+error.message);
+  }
+}
+function closeProfile(){
+  $("profile-panel").hidden=true;
+  $("mail-panel").hidden=false;
+  applyManagerTab();
+}async function enterApp(){
+  const me=await api("/api/auth/me");
+  current=me.login;
+  currentRole=me.role;
+  users=me.role==="manager"?await api("/api/users"):[me];
+  $("current-user-name").textContent=me.name+(me.role==="manager"?" · Руководитель":" · Специалист");
+  $("login-screen").hidden=true;
+  $("app-shell").hidden=false;
+  $("topbar-actions").hidden=false;
+  await init();
+}
+
+async function bootAuth(){
+
+  const loginForm=$("login-form");
+  const setupForm=$("setup-form");
+  const errorBox=$("auth-error");
+
+  function showError(error){
+    errorBox.textContent=error.message||"Не удалось выполнить запрос.";
+    errorBox.hidden=false;
+  }
+
+  loginForm.addEventListener("submit",async event=>{
+    event.preventDefault();
+    errorBox.hidden=true;
+    const button=loginForm.querySelector('button[type="submit"]');
+    button.disabled=true;
+    try{
+    await refreshCsrfToken();
+      await api("/api/auth/login",{method:"POST",body:JSON.stringify({
+        login:$("login-name").value,
+        password:$("login-password").value
+      })});
+      await refreshCsrfToken();
+      loginForm.reset();
+      await enterApp();
+    }catch(error){showError(error);}
+    finally{button.disabled=false;}
+  });
+
+  setupForm.addEventListener("submit",async event=>{
+    event.preventDefault();
+    errorBox.hidden=true;
+    const button=setupForm.querySelector('button[type="submit"]');
+    button.disabled=true;
+    try{
+      await api("/api/auth/setup",{method:"POST",body:JSON.stringify({
+        setupToken:$("setup-token").value,
+        name:$("setup-name").value,
+        email:$("setup-email").value,
+        password:$("setup-password").value
+      })});
+      await refreshCsrfToken();
+      setupForm.reset();
+      await enterApp();
+    }catch(error){showError(error);}
+    finally{button.disabled=false;}
+  });
+
+  $("current-user-name").addEventListener("click",openProfile);
+  $("profile-back").addEventListener("click",closeProfile);
+
+  $("profile-form").addEventListener("submit",async event=>{
+    event.preventDefault();
+    const button=$("profile-form").querySelector('button[type="submit"]');
+    const message=$("profile-form-message");
+    const payload={
+      surname:$("profile-surname").value.trim(),
+      firstName:$("profile-firstname").value.trim(),
+      patronymic:$("profile-patronymic").value.trim(),
+      email:$("profile-email").value.trim(),
+      enterprise:$("profile-enterprise").value.trim(),
+      position:$("profile-position").value.trim()
+    };
+    button.disabled=true;
+    message.hidden=true;
+    try{
+      const updated=await api("/api/profile",{method:"PUT",body:JSON.stringify(payload)});
+      const fullName=[payload.surname,payload.firstName,payload.patronymic].filter(Boolean).join(" ");
+      $("current-user-name").textContent=fullName;
+      if(currentRole==="manager"){
+        await loadUsers();
+      }else{
+        users=[{...users[0],...updated,name:fullName,...payload}];
+      }
+      message.textContent="Личные данные успешно сохранены.";
+      message.hidden=false;
+    }catch(error){
+      message.textContent="Не удалось сохранить данные: "+error.message;
+      message.hidden=false;
+    }finally{
+      button.disabled=false;
+    }
+  });
+
+  $("profile-password-form").addEventListener("submit",async event=>{
+    event.preventDefault();
+    const button=$("profile-password-form").querySelector('button[type="submit"]');
+    const message=$("profile-password-message");
+    button.disabled=true;
+    message.hidden=true;
+    try{
+      await api("/api/profile/change-password",{method:"POST",body:JSON.stringify({
+        currentPassword:$("profile-current-password").value,
+        newPassword:$("profile-new-password").value,
+        confirmPassword:$("profile-confirm-password").value
+      })});
+      $("profile-password-form").reset();
+      message.textContent="Пароль успешно изменён.";
+      message.hidden=false;
+    }catch(error){
+      message.textContent="Не удалось изменить пароль: "+error.message;
+      message.hidden=false;
+    }finally{
+      button.disabled=false;
+    }
+  });
+  $("logout-button").addEventListener("click",async()=>{
+    try{
+      await api("/api/auth/logout",{method:"POST"});
+      await refreshCsrfToken();
+      current="";
+      currentRole="";
+      users=[];
+      $("app-shell").hidden=true;
+      $("topbar-actions").hidden=true;
+      $("login-screen").hidden=false;
+      $("auth-title").textContent="Вход в систему";
+      $("auth-description").textContent="Введите логин и пароль для продолжения работы.";
+      loginForm.hidden=false;
+      setupForm.hidden=true;
+      errorBox.hidden=true;
+    }catch(error){showError(error);}
+  });
+
+  try{
+    await refreshCsrfToken();
+    const status=await api("/api/auth/status");
+    if(status.setupRequired){
+      $("auth-title").textContent="Первичная настройка";
+      $("auth-description").textContent="Создайте первую учётную запись руководителя службы ОТ.";
+      loginForm.hidden=true;
+      setupForm.hidden=false;
+      return;
+    }
+    loginForm.hidden=false;
+    setupForm.hidden=true;
+    try{
+      await enterApp();
+    }catch(error){
+      if(!error.message.includes("401"))showError(error);
+    }
+  }catch(error){
+    loginForm.hidden=false;
+    setupForm.hidden=true;
+    showError(error);
+  }
+}
 async function init(){
   try{
-    users=await(await fetch("/api/users")).json();
-    $("user").innerHTML=users.map(u=>`<option value="${safe(u.login)}">${safe(u.name)}</option>`).join("");
-    $("user").value=current;
-    $("user").onchange=()=>{current=$("user").value;managerTab="registry";$("notification-panel").hidden=true;$("notification-toggle").setAttribute("aria-expanded","false");draw();};
     $("home-link").onclick=()=>{
       managerTab="registry";
       $("form").hidden=true;resetTaskEditor();
-      $("show-create").hidden=current!=="manager";
+      $("show-create").hidden=currentRole!=="manager";
       $("template-quick-panel").hidden=true;
       $("template-form").hidden=true;
       editingTemplateId=null;
@@ -159,9 +432,9 @@ async function init(){
       const notification=notificationItems.find(x=>x.id===item.dataset.notificationId);if(!notification)return;
       try{
         if(!notification.read)await api(`/api/notifications/${notification.id}/read`,{method:"POST"});
-        if(current==="manager")managerTab="registry";
+        if(currentRole==="manager")managerTab="registry";
         $("notification-panel").hidden=true;$("notification-toggle").setAttribute("aria-expanded","false");
-        $("search").value="";$("filter").value="all";if(current==="manager")$("assignee-filter").value="all";
+        $("search").value="";$("filter").value="all";if(currentRole==="manager")$("assignee-filter").value="all";
         await draw();
         document.querySelector(`[data-task-id="${notification.taskId}"]`)?.scrollIntoView({behavior:"smooth",block:"center"});
         const target=document.querySelector(`[data-task-id="${notification.taskId}"]`);if(target){target.classList.add("notification-target");setTimeout(()=>target.classList.remove("notification-target"),1800);}
@@ -191,12 +464,54 @@ async function init(){
     $("tab-analytics").onclick=()=>setManagerTab("analytics");
     $("tab-templates").onclick=()=>setManagerTab("templates");
     $("tab-calendar").onclick=()=>setManagerTab("calendar");
+    $("tab-users").onclick=()=>setManagerTab("users");
     $("calendar-prev").onclick=()=>{calendarViewDate=new Date(calendarViewDate.getFullYear(),calendarViewDate.getMonth()-1,1);renderCalendar();};
     $("calendar-next").onclick=()=>{calendarViewDate=new Date(calendarViewDate.getFullYear(),calendarViewDate.getMonth()+1,1);renderCalendar();};
     $("calendar-today").onclick=()=>{calendarViewDate=new Date();renderCalendar();};
     ["calendar-assignee","calendar-category","calendar-priority"].forEach(id=>$(id).addEventListener("change",renderCalendar));
     $("calendar-grid").addEventListener("click",e=>{const item=e.target.closest("button[data-calendar-task]");if(!item)return;const id=item.dataset.calendarTask;managerTab="registry";$("search").value="";$("filter").value="all";$("assignee-filter").value="all";$("category-filter").value="all";$("priority-filter").value="all";applyManagerTab();renderTasks();const target=document.querySelector(`[data-task-id="${id}"]`);target?.scrollIntoView({behavior:"smooth",block:"center"});if(target){target.classList.add("notification-target");setTimeout(()=>target.classList.remove("notification-target"),1800);}});
     $("template-new").onclick=()=>openTemplateEditor();
+    $("user-create-form").onsubmit=createSpecialist;
+    $("users-list").addEventListener("click",e=>{
+      const button=e.target.closest('button[data-user-action="edit"]');
+      if(!button)return;
+      openUserEditor(button.dataset.login);
+    });
+    $("user-edit-cancel").onclick=closeUserEditor;
+    $("user-edit-form").onsubmit=async e=>{
+      e.preventDefault();
+      const form=$("user-edit-form");
+      const button=form.querySelector('button[type="submit"]');
+      const message=$("user-edit-message");
+      const login=$("edit-user-login").value;
+      const password=$("edit-user-password").value;
+      const payload={
+        surname:$("edit-user-surname").value.trim(),
+        firstName:$("edit-user-firstname").value.trim(),
+        patronymic:$("edit-user-patronymic").value.trim(),
+        email:$("edit-user-email").value.trim(),
+        enterprise:$("edit-user-enterprise").value.trim(),
+        position:$("edit-user-position").value.trim(),
+        isActive:$("edit-user-active").checked
+      };
+      if(password)payload.password=password;
+      button.disabled=true;
+      message.hidden=true;
+      try{
+        await api("/api/users/"+encodeURIComponent(login),{
+          method:"PUT",
+          body:JSON.stringify(payload)
+        });
+        closeUserEditor();
+        await loadUsers();
+        alert("Данные учётной записи успешно обновлены.");
+      }catch(error){
+        message.textContent="Не удалось сохранить изменения: "+error.message;
+        message.hidden=false;
+      }finally{
+        button.disabled=false;
+      }
+    };
     $("template-repeat-enabled").onchange=syncRepeatControls;
     $("template-repeat-mode").onchange=syncRepeatControls;
     $("template-cancel").onclick=()=>{$("template-form").hidden=true;editingTemplateId=null;};
@@ -277,7 +592,7 @@ async function refreshNotifications(){
 async function draw(){
   try{
     allTasks=await api("/api/tasks");
-    const manager=current==="manager";
+    const manager=currentRole==="manager";
     const cancelledOption=$("filter").querySelector('option[value="cancelled"]');
     cancelledOption.hidden=!manager;
     if(!manager&&$("filter").value==="cancelled")$("filter").value="active";
@@ -301,20 +616,36 @@ async function draw(){
   }catch(error){$("tasks").innerHTML=`<div class="empty-state">Ошибка загрузки: ${safe(error.message)}</div>`;}
 }
 function applyManagerTab(){
-  const manager=current==="manager";
+  const manager=currentRole==="manager";
   const analytics=manager&&managerTab==="analytics";
   const templatesTab=manager&&managerTab==="templates";
   const calendarTab=manager&&managerTab==="calendar";
-  $("registry-panel").hidden=analytics||templatesTab||calendarTab;$("analytics-panel").hidden=!analytics;$("templates-panel").hidden=!templatesTab;$("calendar-panel").hidden=!calendarTab;
-  $("tab-registry").classList.toggle("active",!analytics&&!templatesTab&&!calendarTab);$("tab-analytics").classList.toggle("active",analytics);$("tab-templates").classList.toggle("active",templatesTab);$("tab-calendar").classList.toggle("active",calendarTab);
-  $("tab-registry").setAttribute("aria-selected",String(!analytics&&!templatesTab&&!calendarTab));$("tab-analytics").setAttribute("aria-selected",String(analytics));$("tab-templates").setAttribute("aria-selected",String(templatesTab));$("tab-calendar").setAttribute("aria-selected",String(calendarTab));
+  const usersTab=manager&&managerTab==="users";
+  $("registry-panel").hidden=analytics||templatesTab||calendarTab||usersTab;
+  $("analytics-panel").hidden=!analytics;
+  $("templates-panel").hidden=!templatesTab;
+  $("calendar-panel").hidden=!calendarTab;
+  $("users-panel").hidden=!usersTab;
+  $("tab-registry").classList.toggle("active",!analytics&&!templatesTab&&!calendarTab&&!usersTab);
+  $("tab-analytics").classList.toggle("active",analytics);
+  $("tab-templates").classList.toggle("active",templatesTab);
+  $("tab-calendar").classList.toggle("active",calendarTab);
+  $("tab-users").classList.toggle("active",usersTab);
+  $("tab-registry").setAttribute("aria-selected",String(!analytics&&!templatesTab&&!calendarTab&&!usersTab));
+  $("tab-analytics").setAttribute("aria-selected",String(analytics));
+  $("tab-templates").setAttribute("aria-selected",String(templatesTab));
+  $("tab-calendar").setAttribute("aria-selected",String(calendarTab));
+  $("tab-users").setAttribute("aria-selected",String(usersTab));
 }
 function setManagerTab(tab){
-  if(current!=="manager")return;
-  managerTab=["analytics","templates","calendar"].includes(tab)?tab:"registry";applyManagerTab();
-  if(managerTab==="analytics")loadAnalytics();if(managerTab==="templates")loadTemplates();if(managerTab==="calendar")renderCalendar();
-}
-function calendarEntries(){
+  if(currentRole!=="manager")return;
+  managerTab=["analytics","templates","calendar","users"].includes(tab)?tab:"registry";
+  applyManagerTab();
+  if(managerTab==="analytics")loadAnalytics();
+  if(managerTab==="templates")loadTemplates();
+  if(managerTab==="calendar")renderCalendar();
+  if(managerTab==="users")loadUsers();
+}function calendarEntries(){
   const assignee=$("calendar-assignee").value,category=$("calendar-category").value,priority=$("calendar-priority").value;
   return allTasks.filter(task=>!task.isCancelled).flatMap(task=>(task.assignees||[]).filter(login=>assignee==="all"||login===assignee).map(login=>{
     const due=(task.dueBy||{})[login]||task.due;
@@ -453,7 +784,7 @@ async function exportPdf(){
 async function exportAnalytics(){
   const button=$("analytics-export");button.disabled=true;
   try{
-    const params=analyticsQuery();params.set("user",current);
+    const params=analyticsQuery();
     const response=await fetch(`/api/analytics/export?${params.toString()}`);
     if(!response.ok)throw Error((await response.text())||`Ошибка ${response.status}`);
     const blob=await response.blob(),url=URL.createObjectURL(blob),link=document.createElement("a");
@@ -463,7 +794,7 @@ async function exportAnalytics(){
   finally{button.disabled=false;}
 }
 function renderTasks(){
-  const manager=current==="manager",term=$("search").value.trim().toLocaleLowerCase("ru-RU"),filter=$("filter").value,assignee=$("assignee-filter").value,category=$("category-filter").value,priority=$("priority-filter").value;
+  const manager=currentRole==="manager",term=$("search").value.trim().toLocaleLowerCase("ru-RU"),filter=$("filter").value,assignee=$("assignee-filter").value,category=$("category-filter").value,priority=$("priority-filter").value;
   let tasks=allTasks.filter(task=>{
     const cancelled=!!task.isCancelled;
     if(filter==="cancelled"){if(!manager||!cancelled)return false;}
@@ -489,7 +820,7 @@ function renderTasks(){
   $("tasks").innerHTML=tasks.map(renderTask).join("")||`<div class="empty-state">${filter==="overdue"?"Просроченных задач нет.":filter==="done"?"Завершённых задач пока нет.":filter==="review"?"Работ на проверке нет.":"Задач по выбранным условиям не найдено."}</div>`;
 }
 function renderTask(task){
-  const manager=current==="manager",done=isTaskDone(task),review=hasPendingReview(task),overdue=!done&&!review&&taskOverdue(task);
+  const manager=currentRole==="manager",done=isTaskDone(task),review=hasPendingReview(task),overdue=!done&&!review&&taskOverdue(task);
   const cancelled=!!task.isCancelled;
   const status=cancelled?"Отменена":done?"Завершена":review?"На проверке":overdue?"Просрочена":"В работе";
   const statusClass=cancelled||overdue?"danger":done?"ok":review?"warn":"";
@@ -506,14 +837,15 @@ function renderTask(task){
     const reviewNote=(task.reviewNotes||{})[login];
     if(reviewNote)html+=`<div class="request review-note"><strong>Замечания руководителя:</strong> ${safe(reviewNote)}</div>`;
     const submittedFiles=(task.submissionFiles||{})[login]||[];
-    if(submittedFiles.length)html+=`<div class="request submitted-files"><strong>Приложенные результаты:</strong><ul>${submittedFiles.map(f=>`<li><a href="/api/tasks/${task.id}/files/${encodeURIComponent(login)}/${f.id}?user=${encodeURIComponent(current)}" target="_blank" rel="noopener">${safe(f.originalName)}</a> <span class="muted">(${(f.size/1024/1024).toFixed(2)} МБ)</span></li>`).join("")}</ul></div>`;
+    if(submittedFiles.length)html+=`<div class="request submitted-files"><strong>Приложенные результаты:</strong><ul>${submittedFiles.map(f=>`<li><a href="/api/tasks/${task.id}/files/${encodeURIComponent(login)}/${f.id}" target="_blank" rel="noopener">${safe(f.originalName)}</a> <span class="muted">(${(f.size/1024/1024).toFixed(2)} МБ)</span> ${(!manager&&current===login&&isReturned)?`<label class="file-pick file-replace-pick">Заменить<input type="file" class="file-replace-input" data-id="${task.id}" data-login="${safe(login)}" data-file-id="${f.id}" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png,.txt"></label><button type="button" class="button reject file-delete-button" data-action="delete-file" data-id="${task.id}" data-login="${safe(login)}" data-file-id="${f.id}">Удалить</button>`:""}</li>`).join("")}</ul></div>`;
     if(manager&&!cancelled&&pending)html+=`<div class="action"><button class="button primary" data-action="decision" data-id="${task.id}" data-login="${safe(login)}" data-approve="true">Согласовать продление</button><button class="button reject" data-action="decision" data-id="${task.id}" data-login="${safe(login)}" data-approve="false">Отклонить</button></div>`;
     if(manager&&!cancelled&&isSubmitted)html+=`<div class="action review-actions"><button class="button primary" data-action="accept" data-id="${task.id}" data-login="${safe(login)}">Принять работу</button><button class="button reject" data-action="return" data-id="${task.id}" data-login="${safe(login)}">Вернуть на доработку</button></div>`;
     if(!manager&&!isAccepted&&!isSubmitted&&!acknowledged)
       html+=`<div class="action"><button class="button primary" data-action="acknowledge" data-id="${task.id}">Принять к исполнению</button></div>`;
     if(!manager&&!isAccepted&&!isSubmitted&&acknowledged){
       if(!pending)html+=`<div class="action"><input type="date" id="date-${task.id}" min="${String(ownDue).slice(0,10)}" aria-label="Новая дата продления"><input id="reason-${task.id}" placeholder="Причина продления" aria-label="Причина продления"><button class="button secondary" data-action="extend" data-id="${task.id}">Запросить продление</button></div>`;
-      html+=`<div class="action submit-result"><input id="comment-${task.id}" placeholder="Комментарий о выполнении" aria-label="Комментарий о выполнении"><label class="file-pick">Прикрепить файлы<input id="files-${task.id}" type="file" multiple></label><button class="button primary" data-action="complete" data-id="${task.id}">${isReturned?"Повторно передать на проверку":"Передать на проверку руководителю"}</button></div>`;
+      const selectedFiles=selectedFilesByTask.get(task.id)||[];
+      html+=`<div class="action submit-result"><input id="comment-${task.id}" placeholder="Комментарий о выполнении" aria-label="Комментарий о выполнении"><label class="file-pick">Прикрепить файлы<input id="files-${task.id}" type="file" multiple></label><div class="selected-file-list">${selectedFiles.map((f,i)=>`<div class="selected-file-item"><span>${safe(f.name)} <span class="muted">(${(f.size/1024/1024).toFixed(2)} МБ)</span></span><button type="button" class="button reject file-remove-button" data-action="remove-selected-file" data-id="${task.id}" data-index="${i}">Убрать</button></div>`).join("")}</div><button class="button primary" data-action="complete" data-id="${task.id}">${isReturned?"Повторно передать на проверку":"Передать на проверку руководителю"}</button></div>`;
     }
     html+="</div>";return html;
   }).join("");
@@ -523,10 +855,70 @@ function renderTask(task){
   const cancelledNote=cancelled?'<div class="task-cancelled-note">Отменена: '+date(task.cancelledAt)+'. Причина: '+safe(task.cancellationReason||"Не указана")+'</div>':"";
   return `<article data-task-id="${task.id}" class="task ${overdueClass} ${cancelled?"cancelled-task":""}"><div class="task-top"><div><h3><span class="task-number">№${task.no}</span>${safe(task.title)}</h3>${tags}</div><span class="task-status ${statusClass}">${status}</span></div>${task.description?`<p class="task-description">${safe(task.description)}</p>`:""}${cancelledNote}<div class="people-title">${manager?"Исполнители и контроль результатов":"Мой срок и состояние выполнения"}</div><div class="people-grid">${people}</div><div class="task-footer"><button class="button secondary history-toggle" type="button" data-action="history" data-id="${task.id}" aria-expanded="false">История задачи</button><span class="muted">Создана: ${date(task.created)}</span></div>${managerActions}<div class="history-panel" id="history-${task.id}" hidden></div></article>`;
 }
+$("tasks").addEventListener("change",async e=>{
+  const replaceInput=e.target.closest("input.file-replace-input");
+  if(replaceInput){
+    const file=replaceInput.files?.[0];
+    if(!file)return;
+
+    const id=replaceInput.dataset.id;
+    const login=replaceInput.dataset.login;
+    const fileId=replaceInput.dataset.fileId;
+    const task=allTasks.find(x=>x.id===id);
+    const attachment=(task?.submissionFiles?.[login]||[]).find(x=>x.id===fileId);
+
+    if(!confirm(`Заменить вложение «${attachment?.originalName||"файл"}» на «${file.name}»?`)){
+      replaceInput.value="";
+      return;
+    }
+
+    const form=new FormData();
+    form.append("file",file);
+
+    try{
+      replaceInput.disabled=true;
+      await api(`/api/tasks/${id}/files/${encodeURIComponent(login)}/${encodeURIComponent(fileId)}`,{
+        method:"PUT",
+        body:form
+      });
+      alert("Вложение успешно заменено.");
+      await draw();
+    }catch(error){
+      alert(error.message);
+      replaceInput.disabled=false;
+      replaceInput.value="";
+    }
+    return;
+  }
+
+  const input=e.target.closest('input[type="file"][id^="files-"]');
+  if(!input)return;
+  const id=input.id.slice(6);
+  const files=selectedFilesByTask.get(id)||[];
+  for(const file of input.files){
+    if(!files.some(x=>x.name===file.name&&x.size===file.size&&x.lastModified===file.lastModified))files.push(file);
+  }
+  selectedFilesByTask.set(id,files);
+  input.value="";
+  await draw();
+});
 $("tasks").addEventListener("click",async e=>{
   const button=e.target.closest("button[data-action]");if(!button)return;
   const {action,id,login,approve}=button.dataset;button.disabled=true;
   try{
+    if(action==="remove-selected-file"){
+      const files=selectedFilesByTask.get(id)||[];
+      files.splice(Number(button.dataset.index),1);
+      selectedFilesByTask.set(id,files);
+      await draw();
+      return;
+    }
+    if(action==="delete-file"){
+      const task=allTasks.find(x=>x.id===id);
+      const attachment=(task?.submissionFiles?.[login]||[]).find(x=>x.id===button.dataset.fileId);
+      if(!confirm(`Удалить вложение «${attachment?.originalName||"файл"}»? Оно будет удалено с сервера, а событие останется в истории задачи.`))return;
+      await api(`/api/tasks/${id}/files/${encodeURIComponent(login)}/${encodeURIComponent(button.dataset.fileId)}`,{method:"DELETE"});
+    }
     if(action==="edit-task"){const task=allTasks.find(x=>x.id===id);if(task)openTaskEditor(task);return;}
     if(action==="cancel-task"){
       const reason=prompt("Укажите причину отмены задачи №"+(allTasks.find(x=>x.id===id)?.no||"")+":","Задача создана по ошибке или необходимость отпала");
@@ -556,8 +948,9 @@ $("tasks").addEventListener("click",async e=>{
     if(action==="complete"){
       const form=new FormData();
       form.append("comment",$(`comment-${id}`).value);
-      for(const file of $(`files-${id}`).files)form.append("files",file);
+      for(const file of (selectedFilesByTask.get(id)||[]))form.append("files",file);
       await api(`/api/tasks/${id}/complete`,{method:"POST",body:form});
+      selectedFilesByTask.delete(id);
     }
     if(action==="extend"){const dateValue=$(`date-${id}`).value;if(!dateValue)throw Error("Укажите новую дату продления.");await api(`/api/tasks/${id}/extend`,{method:"POST",body:JSON.stringify({date:dateValue,reason:$(`reason-${id}`).value})});}
     if(action==="decision"){const ok=approve==="true";if(!confirm(`${ok?"Согласовать":"Отклонить"} продление срока для ${name(login)}?`))return;await api(`/api/tasks/${id}/decision/${encodeURIComponent(login)}`,{method:"POST",body:JSON.stringify({approve:ok})});}
@@ -566,5 +959,5 @@ $("tasks").addEventListener("click",async e=>{
     await draw();
   }catch(error){alert(error.message);}finally{button.disabled=false;}
 });
-init();
-setInterval(()=>{if(!document.hidden)refreshNotifications();},30000);
+bootAuth();
+setInterval(()=>{if(current&&!document.hidden)refreshNotifications();},30000);

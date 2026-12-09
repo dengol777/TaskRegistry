@@ -1,13 +1,56 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.IO.Compression;
 using System.Xml.Linq;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Antiforgery;
 
 var builder = WebApplication.CreateBuilder(args);
-builder.WebHost.UseUrls("http://localhost:5088");
-var app = builder.Build();
 
-var dataDir = Path.Combine(AppContext.BaseDirectory, "App_Data");
+
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddAntiforgery(options =>
+{
+    options.HeaderName = "X-CSRF-TOKEN";
+});
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(options =>
+    {
+        options.Cookie.Name = "TaskRegistry.Auth";
+        options.Cookie.HttpOnly = true;
+        options.Cookie.SecurePolicy = builder.Environment.IsDevelopment() ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
+        options.Cookie.SameSite = SameSiteMode.Lax;
+        options.ExpireTimeSpan = TimeSpan.FromHours(8);
+        options.SlidingExpiration = true;
+        options.Events.OnRedirectToLogin = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return Task.CompletedTask;
+        };
+        options.Events.OnRedirectToAccessDenied = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return Task.CompletedTask;
+        };
+    });
+builder.Services.AddAuthorization(options =>
+{
+    options.FallbackPolicy = new AuthorizationPolicyBuilder()
+        .RequireAuthenticatedUser()
+        .Build();
+});
+
+var app = builder.Build();
+var httpContextAccessor = app.Services.GetRequiredService<IHttpContextAccessor>();
+
+var configuredDataDir = Environment.GetEnvironmentVariable("TASKREGISTRY_DATA_DIR");
+var dataDir = string.IsNullOrWhiteSpace(configuredDataDir)
+    ? Path.Combine(AppContext.BaseDirectory, "App_Data")
+    : Path.GetFullPath(configuredDataDir);
 Directory.CreateDirectory(dataDir);
 var dbPath = Path.Combine(dataDir, "tasks.json");
 var notificationsPath = Path.Combine(dataDir, "notifications.json");
@@ -16,13 +59,13 @@ var recurrenceLock = new object();
 var jsonOptions = new JsonSerializerOptions { WriteIndented = true };
 var taskCategories = new[] { "Организация охраны труда", "Обучение и инструктажи", "Медицинские осмотры", "Средства индивидуальной защиты", "Специальная оценка условий труда", "Производственный контроль и проверки", "Расследование происшествий", "Документация и отчётность", "Прочее" };
 var taskPriorities = new[] { "Низкий", "Обычный", "Высокий", "Критический" };
-var users = new[]
-{
-    new UserInfo("manager", "Руководитель службы ОТ", "manager@example.local", "manager"),
-    new UserInfo("specialist1", "Специалист ОТ №1", "specialist1@example.local", "specialist"),
-    new UserInfo("specialist2", "Специалист ОТ №2", "specialist2@example.local", "specialist"),
-    new UserInfo("specialist3", "Специалист ОТ №3", "specialist3@example.local", "specialist")
-};
+var usersPath = Path.Combine(dataDir, "users.json");
+var users = File.Exists(usersPath)
+    ? JsonSerializer.Deserialize<List<UserAccount>>(File.ReadAllText(usersPath)) ?? new()
+    : new List<UserAccount>();
+
+void SaveUsers() =>
+    File.WriteAllText(usersPath, JsonSerializer.Serialize(users, jsonOptions));
 
 var tasks = File.Exists(dbPath)
     ? JsonSerializer.Deserialize<List<TaskItem>>(File.ReadAllText(dbPath)) ?? new()
@@ -182,7 +225,17 @@ void ProcessRecurringSchedules()
 }
 
 // В тестовом режиме неизвестный логин не должен автоматически получать права руководителя.
-UserInfo User(string? login) => users.FirstOrDefault(x => x.Login == login) ?? users[1];
+UserAccount User(string? ignoredLogin)
+{
+    var login = httpContextAccessor.HttpContext?.User
+        .FindFirst(ClaimTypes.NameIdentifier)?.Value;
+
+    var account = users.FirstOrDefault(x => x.Login == login && x.IsActive);
+    if (account == null)
+        throw new UnauthorizedAccessException("Требуется авторизация.");
+
+    return account;
+}
 string DisplayName(string? login) => users.FirstOrDefault(x => x.Login == login)?.Name ?? login ?? "неизвестный пользователь";
 void Notify(TaskItem task, string recipientLogin, string title, string message)
 {
@@ -217,8 +270,514 @@ void Mail(TaskItem task, string subject, string body, IEnumerable<string>? recip
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
-app.MapGet("/api/users", () => users);
-app.MapGet("/api/templates", (string? user) =>
+app.UseAuthentication();
+
+app.Use(async (context, next) =>
+{
+    var isApiRequest = context.Request.Path.StartsWithSegments("/api");
+    var isSafeMethod =
+        HttpMethods.IsGet(context.Request.Method) ||
+        HttpMethods.IsHead(context.Request.Method) ||
+        HttpMethods.IsOptions(context.Request.Method) ||
+        HttpMethods.IsTrace(context.Request.Method);
+
+    if (isApiRequest && !isSafeMethod)
+    {
+        var antiforgery = context.RequestServices.GetRequiredService<IAntiforgery>();
+
+        try
+        {
+            await antiforgery.ValidateRequestAsync(context);
+        }
+        catch (AntiforgeryValidationException)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            await context.Response.WriteAsync("Недействительный или отсутствующий CSRF-токен.");
+            return;
+        }
+    }
+
+    await next();
+});
+
+app.UseAuthorization();
+
+app.Use(async (context, next) =>
+{
+    var login = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+
+    if (context.User.Identity?.IsAuthenticated == true &&
+        !string.IsNullOrWhiteSpace(login) &&
+        !users.Any(x => x.Login.Equals(login, StringComparison.OrdinalIgnoreCase) && x.IsActive))
+    {
+        await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        return;
+    }
+
+    await next();
+});
+var loginAttempts = new Dictionary<string, (int Count, DateTime WindowStart, DateTime? BlockedUntil)>();
+var loginAttemptsLock = new object();
+
+bool IsLoginBlocked(string key)
+{
+    lock (loginAttemptsLock)
+    {
+        if (!loginAttempts.TryGetValue(key, out var attempt))
+            return false;
+
+        var now = DateTime.UtcNow;
+        if (attempt.BlockedUntil.HasValue && attempt.BlockedUntil.Value > now)
+            return true;
+
+        if (attempt.WindowStart.AddMinutes(5) <= now ||
+            (attempt.BlockedUntil.HasValue && attempt.BlockedUntil.Value <= now))
+        {
+            loginAttempts.Remove(key);
+        }
+
+        return false;
+    }
+}
+
+void RegisterLoginFailure(string key)
+{
+    lock (loginAttemptsLock)
+    {
+        var now = DateTime.UtcNow;
+
+        if (!loginAttempts.TryGetValue(key, out var attempt) ||
+            attempt.WindowStart.AddMinutes(5) <= now)
+        {
+            attempt = (0, now, null);
+        }
+
+        var count = attempt.Count + 1;
+        DateTime? blockedUntil = count >= 5 ? now.AddMinutes(5) : null;
+        loginAttempts[key] = (count, attempt.WindowStart, blockedUntil);
+    }
+}
+
+void ResetLoginAttempts(string key)
+{
+    lock (loginAttemptsLock)
+    {
+        loginAttempts.Remove(key);
+    }
+}
+string GetUploadContentType(string extension) =>
+    extension.ToLowerInvariant() switch
+    {
+        ".pdf" => "application/pdf",
+        ".doc" => "application/msword",
+        ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".xls" => "application/vnd.ms-excel",
+        ".xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ".ppt" => "application/vnd.ms-powerpoint",
+        ".pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".png" => "image/png",
+        ".txt" => "text/plain",
+        _ => "application/octet-stream"
+    };
+
+var passwordHasher = new PasswordHasher<UserAccount>();
+
+app.MapGet("/api/auth/csrf", (HttpContext context, IAntiforgery antiforgery) =>
+{
+    var tokens = antiforgery.GetAndStoreTokens(context);
+    context.Response.Headers.CacheControl = "no-store";
+    return Results.Ok(new { token = tokens.RequestToken });
+}).AllowAnonymous();
+
+app.MapGet("/api/auth/status", () =>
+    Results.Ok(new { setupRequired = users.Count == 0 }))
+    .AllowAnonymous();
+
+app.MapPost("/api/auth/setup", async (SetupManagerRequest request, HttpContext context) =>
+{
+    if (users.Count != 0)
+        return Results.Conflict("Первичная настройка уже выполнена.");
+
+    var setupToken = Environment.GetEnvironmentVariable("TASKREGISTRY_SETUP_TOKEN");
+    if (string.IsNullOrWhiteSpace(setupToken) ||
+        string.IsNullOrWhiteSpace(request.SetupToken) ||
+        !string.Equals(setupToken, request.SetupToken, StringComparison.Ordinal))
+        return Results.BadRequest("Неверный код первичной настройки.");
+
+    var managerEmail = request.Email?.Trim() ?? "";
+    if (string.IsNullOrWhiteSpace(request.Name) ||
+        string.IsNullOrWhiteSpace(managerEmail) ||
+        managerEmail.Length > 254 ||
+        !Regex.IsMatch(managerEmail, @"^[^@\s]+@[^@\s]+\.[^@\s]+$") ||
+        string.IsNullOrWhiteSpace(request.Password) ||
+        request.Password.Length < 12)
+        return Results.BadRequest("Укажите имя, корректную электронную почту и пароль длиной не менее 12 символов.");
+
+    var managerLogin = managerEmail[..managerEmail.IndexOf('@')].Trim();
+    if (!Regex.IsMatch(managerLogin, @"^[a-zA-Z0-9._-]{3,40}$"))
+        return Results.BadRequest("Часть электронной почты до символа @ должна содержать от 3 до 40 символов: латинские буквы, цифры, точку, дефис или подчёркивание.");
+
+    var manager = new UserAccount
+    {
+        Login = managerLogin,
+        Name = request.Name.Trim(),
+        Email = managerEmail,
+        Role = "manager",
+        IsActive = true
+    };
+    manager.PasswordHash = passwordHasher.HashPassword(manager, request.Password);
+    users.Add(manager);
+    SaveUsers();
+
+    var claims = new List<Claim>
+    {
+        new(ClaimTypes.NameIdentifier, manager.Login),
+        new(ClaimTypes.Name, manager.Name),
+        new(ClaimTypes.Role, manager.Role)
+    };
+    var identity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);
+    await context.SignInAsync(
+        CookieAuthenticationDefaults.AuthenticationScheme,
+        new ClaimsPrincipal(identity));
+
+    return Results.Ok(new { login = manager.Login, name = manager.Name, role = manager.Role });
+}).AllowAnonymous();
+
+app.MapPost("/api/auth/login", async (LoginRequest request, HttpContext context) =>
+{
+    var login = request.Login?.Trim();
+    var attemptKey = $"{context.Connection.RemoteIpAddress?.ToString() ?? "unknown"}|{(login ?? "").ToLowerInvariant()}";
+
+    if (IsLoginBlocked(attemptKey))
+        return Results.Json(new { message = "Слишком много неудачных попыток. Повторите вход через пять минут." }, statusCode: 429);
+    var account = users.FirstOrDefault(x =>
+        x.Login.Equals(login, StringComparison.OrdinalIgnoreCase) && x.IsActive);
+
+    if (account == null || string.IsNullOrWhiteSpace(account.PasswordHash))
+    {
+        RegisterLoginFailure(attemptKey);
+        return Results.Unauthorized();
+    }
+
+    var verification = passwordHasher.VerifyHashedPassword(
+        account, account.PasswordHash, request.Password ?? "");
+
+    if (verification == PasswordVerificationResult.Failed)
+    {
+        RegisterLoginFailure(attemptKey);
+        return Results.Unauthorized();
+    }
+
+    ResetLoginAttempts(attemptKey);
+
+    if (verification == PasswordVerificationResult.SuccessRehashNeeded)
+    {
+        account.PasswordHash = passwordHasher.HashPassword(account, request.Password!);
+        SaveUsers();
+    }
+
+    var claims = new List<Claim>
+    {
+        new(ClaimTypes.NameIdentifier, account.Login),
+        new(ClaimTypes.Name, account.Name),
+        new(ClaimTypes.Role, account.Role)
+    };
+    var identity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);
+    await context.SignInAsync(
+        CookieAuthenticationDefaults.AuthenticationScheme,
+        new ClaimsPrincipal(identity));
+
+    return Results.Ok(new { login = account.Login, name = account.Name, role = account.Role });
+}).AllowAnonymous();
+
+app.MapGet("/api/auth/me", () =>
+{
+    var account = User(null);
+    return Results.Ok(new { login = account.Login, name = account.Name, role = account.Role, email = account.Email });
+});
+app.MapGet("/api/profile", () =>
+{
+    var account = User(null);
+    return Results.Ok(new
+    {
+        login = account.Login,
+        name = account.Name,
+        surname = account.Surname,
+        firstName = account.FirstName,
+        patronymic = account.Patronymic,
+        email = account.Email,
+        enterprise = account.Enterprise,
+        position = account.Position,
+        role = account.Role
+    });
+});
+
+app.MapPut("/api/profile", (UpdateProfileRequest request) =>
+{
+    var account = User(null);
+
+    var surname = request.Surname?.Trim() ?? "";
+    var firstName = request.FirstName?.Trim() ?? "";
+    var patronymic = request.Patronymic?.Trim() ?? "";
+    var email = request.Email?.Trim() ?? "";
+    var enterprise = request.Enterprise?.Trim() ?? "";
+    var position = request.Position?.Trim() ?? "";
+
+    if (string.IsNullOrWhiteSpace(surname) || surname.Length > 100)
+        return Results.BadRequest("Укажите фамилию длиной не более 100 символов.");
+
+    if (string.IsNullOrWhiteSpace(firstName) || firstName.Length > 100)
+        return Results.BadRequest("Укажите имя длиной не более 100 символов.");
+
+    if (patronymic.Length > 100)
+        return Results.BadRequest("Отчество не должно превышать 100 символов.");
+
+    if (string.IsNullOrWhiteSpace(email) || email.Length > 254 ||
+        !Regex.IsMatch(email, @"^[^@\s]+@[^@\s]+\.[^@\s]+$"))
+        return Results.BadRequest("Укажите корректный адрес электронной почты.");
+
+    if (string.IsNullOrWhiteSpace(enterprise) || enterprise.Length > 200)
+        return Results.BadRequest("Укажите предприятие длиной не более 200 символов.");
+
+    if (string.IsNullOrWhiteSpace(position) || position.Length > 200)
+        return Results.BadRequest("Укажите должность длиной не более 200 символов.");
+
+    if (users.Any(x => x.Login != account.Login &&
+        x.Email.Equals(email, StringComparison.OrdinalIgnoreCase)))
+        return Results.Conflict("Пользователь с таким адресом электронной почты уже существует.");
+
+    account.Surname = surname;
+    account.FirstName = firstName;
+    account.Patronymic = patronymic;
+    account.Email = email;
+    account.Enterprise = enterprise;
+    account.Position = position;
+    account.Name = string.Join(" ", new[] { surname, firstName, patronymic }
+        .Where(x => !string.IsNullOrWhiteSpace(x)));
+
+    SaveUsers();
+
+    return Results.Ok(new
+    {
+        login = account.Login,
+        name = account.Name,
+        surname = account.Surname,
+        firstName = account.FirstName,
+        patronymic = account.Patronymic,
+        email = account.Email,
+        enterprise = account.Enterprise,
+        position = account.Position,
+        role = account.Role
+    });
+});
+
+app.MapPost("/api/profile/change-password", (ChangePasswordRequest request) =>
+{
+    var account = User(null);
+
+    if (string.IsNullOrEmpty(request.CurrentPassword) ||
+        passwordHasher.VerifyHashedPassword(account, account.PasswordHash, request.CurrentPassword)
+            == PasswordVerificationResult.Failed)
+        return Results.BadRequest("Текущий пароль указан неверно.");
+
+    if (string.IsNullOrEmpty(request.NewPassword) || request.NewPassword.Length < 12)
+        return Results.BadRequest("Новый пароль должен содержать не менее 12 символов.");
+
+    if (request.NewPassword != request.ConfirmPassword)
+        return Results.BadRequest("Новый пароль и подтверждение не совпадают.");
+
+    account.PasswordHash = passwordHasher.HashPassword(account, request.NewPassword);
+    SaveUsers();
+
+    return Results.Ok(new { message = "Пароль успешно изменён." });
+});
+
+app.MapPost("/api/auth/logout", async (HttpContext context) =>
+{
+    await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+    return Results.Ok();
+});
+
+app.MapGet("/api/users", () =>
+{
+    if (User(null).Role != "manager") return Results.Forbid();
+    return Results.Ok(users.Select(x => new
+    {
+        login = x.Login,
+        name = x.Name,
+        surname = x.Surname,
+        firstName = x.FirstName,
+        patronymic = x.Patronymic,
+        email = x.Email,
+        enterprise = x.Enterprise,
+        position = x.Position,
+        role = x.Role,
+        isActive = x.IsActive
+    }).ToList());
+});
+app.MapPost("/api/users", (CreateSpecialistRequest request) =>
+{
+    if (User(null).Role != "manager") return Results.Forbid();
+
+    var surname = request.Surname?.Trim() ?? "";
+    var firstName = request.FirstName?.Trim() ?? "";
+    var patronymic = request.Patronymic?.Trim() ?? "";
+    var enterprise = request.Enterprise?.Trim() ?? "";
+    var position = request.Position?.Trim() ?? "";
+    var email = request.Email?.Trim() ?? "";
+    var password = request.Password ?? "";
+
+    if (string.IsNullOrWhiteSpace(surname) || surname.Length > 100)
+        return Results.BadRequest("Укажите фамилию длиной не более 100 символов.");
+
+    if (string.IsNullOrWhiteSpace(firstName) || firstName.Length > 100)
+        return Results.BadRequest("Укажите имя длиной не более 100 символов.");
+
+    if (patronymic.Length > 100)
+        return Results.BadRequest("Отчество не должно превышать 100 символов.");
+
+    if (string.IsNullOrWhiteSpace(enterprise) || enterprise.Length > 200)
+        return Results.BadRequest("Укажите предприятие длиной не более 200 символов.");
+
+    if (string.IsNullOrWhiteSpace(position) || position.Length > 200)
+        return Results.BadRequest("Укажите должность длиной не более 200 символов.");
+
+    if (string.IsNullOrWhiteSpace(email) || email.Length > 254 || !Regex.IsMatch(email, @"^[^@\s]+@[^@\s]+\.[^@\s]+$"))
+        return Results.BadRequest("Укажите корректный адрес электронной почты.");
+
+    var login = email[..email.IndexOf('@')].Trim();
+
+    if (!Regex.IsMatch(login, @"^[a-zA-Z0-9._-]{3,40}$"))
+        return Results.BadRequest("Часть электронной почты до символа @ должна содержать от 3 до 40 символов: латинские буквы, цифры, точку, дефис или подчёркивание.");
+
+    if (users.Any(x => x.Login.Equals(login, StringComparison.OrdinalIgnoreCase)))
+        return Results.Conflict("Пользователь с таким логином уже существует. Проверьте адрес электронной почты.");
+
+    if (password.Length < 12)
+        return Results.BadRequest("Пароль должен содержать не менее 12 символов.");
+
+    var name = string.Join(" ", new[] { surname, firstName, patronymic }.Where(x => !string.IsNullOrWhiteSpace(x)));
+
+    var specialist = new UserAccount
+    {
+        Login = login,
+        Name = name,
+        Surname = surname,
+        FirstName = firstName,
+        Patronymic = patronymic,
+        Enterprise = enterprise,
+        Position = position,
+        Email = email,
+        Role = "specialist",
+        IsActive = true
+    };
+
+    specialist.PasswordHash = passwordHasher.HashPassword(specialist, password);
+    users.Add(specialist);
+    SaveUsers();
+
+    return Results.Ok(new
+    {
+        login = specialist.Login,
+        name = specialist.Name,
+        surname = specialist.Surname,
+        firstName = specialist.FirstName,
+        patronymic = specialist.Patronymic,
+        enterprise = specialist.Enterprise,
+        position = specialist.Position,
+        email = specialist.Email,
+        role = specialist.Role,
+        isActive = specialist.IsActive
+    });
+});app.MapPut("/api/users/{login}", (string login, UpdateSpecialistRequest request) =>
+{
+    if (User(null).Role != "manager") return Results.Forbid();
+
+    var account = users.FirstOrDefault(x =>
+        x.Login.Equals(login, StringComparison.OrdinalIgnoreCase));
+
+    if (account == null || account.Role != "specialist")
+        return Results.NotFound("Учётная запись специалиста не найдена.");
+
+    if (request.Surname == null && request.FirstName == null &&
+        request.Patronymic == null && request.Email == null &&
+        request.Enterprise == null && request.Position == null &&
+        request.Password == null && request.IsActive == null)
+        return Results.BadRequest("Не указаны данные для изменения.");
+
+    var surname = request.Surname?.Trim() ?? account.Surname;
+    var firstName = request.FirstName?.Trim() ?? account.FirstName;
+    var patronymic = request.Patronymic?.Trim() ?? account.Patronymic;
+    var enterprise = request.Enterprise?.Trim() ?? account.Enterprise;
+    var position = request.Position?.Trim() ?? account.Position;
+
+    if (request.Surname != null &&
+        (string.IsNullOrWhiteSpace(surname) || surname.Length > 100))
+        return Results.BadRequest("Укажите фамилию длиной не более 100 символов.");
+
+    if (request.FirstName != null &&
+        (string.IsNullOrWhiteSpace(firstName) || firstName.Length > 100))
+        return Results.BadRequest("Укажите имя длиной не более 100 символов.");
+
+    if (request.Patronymic != null && patronymic.Length > 100)
+        return Results.BadRequest("Отчество не должно превышать 100 символов.");
+
+    if (request.Enterprise != null &&
+        (string.IsNullOrWhiteSpace(enterprise) || enterprise.Length > 200))
+        return Results.BadRequest("Укажите предприятие длиной не более 200 символов.");
+
+    if (request.Position != null &&
+        (string.IsNullOrWhiteSpace(position) || position.Length > 200))
+        return Results.BadRequest("Укажите должность длиной не более 200 символов.");
+
+    if (request.Email != null)
+    {
+        var email = request.Email.Trim();
+        if (email.Length > 254 || !Regex.IsMatch(email, @"^[^@\s]+@[^@\s]+\.[^@\s]+$"))
+            return Results.BadRequest("Укажите корректный адрес электронной почты.");
+        account.Email = email;
+    }
+
+    if (request.Password != null)
+    {
+        if (request.Password.Length < 12)
+            return Results.BadRequest("Новый пароль должен содержать не менее 12 символов.");
+        account.PasswordHash = passwordHasher.HashPassword(account, request.Password);
+    }
+
+    if (request.Surname != null) account.Surname = surname;
+    if (request.FirstName != null) account.FirstName = firstName;
+    if (request.Patronymic != null) account.Patronymic = patronymic;
+    if (request.Enterprise != null) account.Enterprise = enterprise;
+    if (request.Position != null) account.Position = position;
+
+    if (request.Surname != null || request.FirstName != null || request.Patronymic != null)
+    {
+        account.Name = string.Join(" ", new[] { account.Surname, account.FirstName, account.Patronymic }
+            .Where(x => !string.IsNullOrWhiteSpace(x)));
+    }
+
+    if (request.IsActive.HasValue)
+        account.IsActive = request.IsActive.Value;
+
+    SaveUsers();
+
+    return Results.Ok(new
+    {
+        login = account.Login,
+        name = account.Name,
+        surname = account.Surname,
+        firstName = account.FirstName,
+        patronymic = account.Patronymic,
+        enterprise = account.Enterprise,
+        position = account.Position,
+        email = account.Email,
+        role = account.Role,
+        isActive = account.IsActive
+    });
+});app.MapGet("/api/templates", (string? user) =>
 {
     if (User(user).Role != "manager") return Results.Forbid();
     return Results.Ok(templates.OrderBy(x => x.Name).ToList());
@@ -386,6 +945,7 @@ app.MapGet("/api/tasks", (string? user) =>
         Accepted = t.Accepted.Contains(current.Login) ? new List<string> { current.Login } : new List<string>(),
         Returned = t.Returned.Contains(current.Login) ? new List<string> { current.Login } : new List<string>(),
         ReviewNotes = t.ReviewNotes.TryGetValue(current.Login, out var ownNote) ? new Dictionary<string, string> { [current.Login] = ownNote } : new Dictionary<string, string>(),
+        SubmissionFiles = t.SubmissionFiles.TryGetValue(current.Login, out var ownFiles) ? new Dictionary<string, List<SubmissionFile>> { [current.Login] = ownFiles.ToList() } : new Dictionary<string, List<SubmissionFile>>(),
         DueBy = t.DueBy.TryGetValue(current.Login, out var ownDue) ? new Dictionary<string, DateTime> { [current.Login] = ownDue } : new Dictionary<string, DateTime>(),
         Extensions = t.Extensions.Where(x => x.By == current.Login).ToList(),
         Extension = null,
@@ -575,9 +1135,21 @@ app.MapPost("/api/tasks/{id:guid}/complete", async (Guid id, HttpRequest httpReq
     var form = await httpRequest.ReadFormAsync();
     var comment = form["comment"].ToString();
     var uploads = form.Files;
-    if (uploads.Count > 10) return Results.BadRequest("Можно приложить не более 10 файлов за одну передачу.");
+    var existingFiles = task.SubmissionFiles.TryGetValue(current.Login, out var previousFiles) ? previousFiles : new List<SubmissionFile>();
+    var allowedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ".pdf", ".doc", ".docx", ".xls", ".xlsx",
+        ".ppt", ".pptx", ".jpg", ".jpeg", ".png", ".txt"
+    };
+
+    var invalidFile = uploads.FirstOrDefault(f =>
+        !allowedExtensions.Contains(Path.GetExtension(Path.GetFileName(f.FileName))));
+
+    if (invalidFile != null)
+        return Results.BadRequest($"Недопустимый тип файла: {Path.GetFileName(invalidFile.FileName)}. Разрешены PDF, Word, Excel, PowerPoint, JPG, PNG и TXT.");
+    if (existingFiles.Count + uploads.Count > 10) return Results.BadRequest("Общее количество вложений не должно превышать 10.");
     if (uploads.Any(f => f.Length > 20 * 1024 * 1024)) return Results.BadRequest("Размер одного файла не должен превышать 20 МБ.");
-    if (uploads.Sum(f => f.Length) > 25 * 1024 * 1024) return Results.BadRequest("Общий размер файлов за одну передачу не должен превышать 25 МБ.");
+    if (existingFiles.Sum(f => f.Size) + uploads.Sum(f => f.Length) > 25 * 1024 * 1024) return Results.BadRequest("Общий размер вложений не должен превышать 25 МБ.");
 
     var savedFiles = new List<SubmissionFile>();
     var filesDir = Path.Combine(dataDir, "TaskFiles", task.Id.ToString("N"), current.Login);
@@ -597,19 +1169,21 @@ app.MapPost("/api/tasks/{id:guid}/complete", async (Guid id, HttpRequest httpReq
             Id = idForFile,
             OriginalName = Path.GetFileName(file.FileName),
             StoredName = storedName,
-            ContentType = string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType,
+            ContentType = GetUploadContentType(extension),
             Size = file.Length,
             UploadedAt = DateTime.Now
         });
     }
 
-    task.SubmissionFiles[current.Login] = savedFiles;
+    existingFiles.AddRange(savedFiles);
+    task.SubmissionFiles[current.Login] = existingFiles;
+    var totalFilesCount = existingFiles.Count;
     task.Submitted.Add(current.Login);
     task.Returned.Remove(current.Login);
-    AddEvent(task, "submitted", current.Login, $"Передал результат на проверку. Комментарий: {(string.IsNullOrWhiteSpace(comment) ? "не указан" : comment)}. Приложено файлов: {savedFiles.Count}", current.Login);
+    AddEvent(task, "submitted", current.Login, $"Передал результат на проверку. Комментарий: {(string.IsNullOrWhiteSpace(comment) ? "не указан" : comment)}. Приложено файлов: {totalFilesCount}", current.Login);
     Notify(task, "manager", "Результат ожидает проверки", $"{current.Name} передал результат по задаче №{task.No} на проверку");
     Save();
-    Mail(task, "Результат задачи передан на проверку", $"{current.Name} передал задачу на проверку руководителю. Комментарий: {comment}. Приложено файлов: {savedFiles.Count}.", new[] { "manager@example.local" });
+    Mail(task, "Результат задачи передан на проверку", $"{current.Name} передал задачу на проверку руководителю. Комментарий: {comment}. Приложено файлов: {totalFilesCount}.", new[] { "manager@example.local" });
     return Results.Ok(task);
 });
 
@@ -628,6 +1202,123 @@ app.MapGet("/api/tasks/{id:guid}/files/{login}/{fileId:guid}", (Guid id, string 
     return Results.File(fullPath, file.ContentType, file.OriginalName);
 });
 
+app.MapDelete("/api/tasks/{id:guid}/files/{login}/{fileId:guid}", (Guid id, string login, Guid fileId, string? user) =>
+{
+    var current = User(user);
+    var task = tasks.FirstOrDefault(x => x.Id == id);
+    if (task == null) return Results.NotFound();
+
+    if (!task.Assignees.Contains(login))
+        return Results.BadRequest("Указанный исполнитель не назначен на эту задачу.");
+
+    if (current.Role != "specialist" || current.Login != login)
+        return Results.Forbid();
+
+    if (!task.Returned.Contains(login) || task.Submitted.Contains(login) || task.Accepted.Contains(login))
+        return Results.BadRequest("Управлять вложениями можно только после возврата задачи на доработку.");
+
+    if (!task.SubmissionFiles.TryGetValue(login, out var files))
+        return Results.NotFound("Вложения не найдены.");
+
+    var file = files.FirstOrDefault(x => x.Id == fileId);
+    if (file == null) return Results.NotFound("Файл не найден.");
+
+    if (string.IsNullOrWhiteSpace(file.StoredName) ||
+        Path.GetFileName(file.StoredName) != file.StoredName)
+        return Results.BadRequest("Некорректное имя файла.");
+
+    var filesDir = Path.GetFullPath(Path.Combine(dataDir, "TaskFiles", task.Id.ToString("N"), login));
+    var fullPath = Path.GetFullPath(Path.Combine(filesDir, file.StoredName));
+
+    if (!fullPath.StartsWith(filesDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        return Results.BadRequest("Недопустимый путь к файлу.");
+
+    if (File.Exists(fullPath))
+        File.Delete(fullPath);
+
+    files.Remove(file);
+
+    if (files.Count == 0)
+        task.SubmissionFiles.Remove(login);
+
+    AddEvent(task, "file-deleted", current.Login,
+        $"Удалил вложение «{file.OriginalName}» исполнителя {DisplayName(login)}",
+        login);
+
+    Save();
+    return Results.Ok(new { message = "Вложение удалено." });
+});
+app.MapPut("/api/tasks/{id:guid}/files/{login}/{fileId:guid}", async (Guid id, string login, Guid fileId, HttpRequest httpRequest, string? user) =>
+{
+    var current = User(user);
+    var task = tasks.FirstOrDefault(x => x.Id == id);
+    if (task == null) return Results.NotFound();
+    if (current.Role != "specialist" || current.Login != login) return Results.Forbid();
+    if (!task.Assignees.Contains(login)) return Results.BadRequest("Исполнитель не назначен на эту задачу.");
+    if (task.IsCancelled || !task.Returned.Contains(login) || task.Submitted.Contains(login) || task.Accepted.Contains(login))
+        return Results.BadRequest("Заменять вложения можно только после возврата задачи на доработку.");
+
+    if (!task.SubmissionFiles.TryGetValue(login, out var files))
+        return Results.NotFound("Вложения не найдены.");
+
+    var file = files.FirstOrDefault(x => x.Id == fileId);
+    if (file == null) return Results.NotFound("Файл не найден.");
+
+    var form = await httpRequest.ReadFormAsync();
+    if (form.Files.Count != 1) return Results.BadRequest("Выберите один файл для замены.");
+
+    var upload = form.Files[0];
+    if (upload.Length <= 0) return Results.BadRequest("Выбран пустой файл.");
+    if (upload.Length > 20 * 1024 * 1024) return Results.BadRequest("Размер файла не должен превышать 20 МБ.");
+
+    var extension = Path.GetExtension(Path.GetFileName(upload.FileName));
+    var allowedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ".pdf", ".doc", ".docx", ".xls", ".xlsx",
+        ".ppt", ".pptx", ".jpg", ".jpeg", ".png", ".txt"
+    };
+    if (!allowedExtensions.Contains(extension))
+        return Results.BadRequest("Недопустимый тип файла.");
+
+    if (string.IsNullOrWhiteSpace(file.StoredName) || Path.GetFileName(file.StoredName) != file.StoredName)
+        return Results.BadRequest("Некорректное имя существующего файла.");
+
+    var filesDir = Path.GetFullPath(Path.Combine(dataDir, "TaskFiles", task.Id.ToString("N"), login));
+    var oldPath = Path.GetFullPath(Path.Combine(filesDir, file.StoredName));
+    if (!oldPath.StartsWith(filesDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        return Results.BadRequest("Недопустимый путь к существующему файлу.");
+
+    Directory.CreateDirectory(filesDir);
+    var newStoredName = Guid.NewGuid().ToString("N") + extension;
+    var newPath = Path.Combine(filesDir, newStoredName);
+
+    await using (var stream = File.Create(newPath))
+        await upload.CopyToAsync(stream);
+
+    var oldName = file.OriginalName;
+    try
+    {
+        if (File.Exists(oldPath)) File.Delete(oldPath);
+    }
+    catch
+    {
+        if (File.Exists(newPath)) File.Delete(newPath);
+        return Results.Problem("Не удалось заменить существующий файл. Старое вложение сохранено.");
+    }
+
+    file.OriginalName = Path.GetFileName(upload.FileName);
+    file.StoredName = newStoredName;
+    file.ContentType = GetUploadContentType(extension);
+    file.Size = upload.Length;
+    file.UploadedAt = DateTime.Now;
+
+    AddEvent(task, "file-replaced", current.Login,
+        $"Заменил вложение «{oldName}» на «{file.OriginalName}»",
+        login);
+
+    Save();
+    return Results.Ok(new { message = "Вложение заменено." });
+});
 app.MapPost("/api/tasks/{id:guid}/accept/{login}", (Guid id, string login, string? user) =>
 {
     if (User(user).Role != "manager") return Results.Forbid();
@@ -698,6 +1389,7 @@ app.MapPost("/api/tasks/{id:guid}/decision/{login}", (Guid id, string login, Dec
     if (User(user).Role != "manager") return Results.Forbid();
     var task = tasks.FirstOrDefault(x => x.Id == id);
     if (task == null) return Results.NotFound();
+    if (!task.Assignees.Contains(login)) return Results.BadRequest("Специалист не назначен на эту задачу.");
     if (task.IsCancelled) return Results.BadRequest("Задача отменена. Действия по ней недоступны.");
     var extension = task.Extensions.LastOrDefault(x => x.By == login && x.State == "Ожидает решения");
     if (extension == null) return Results.NotFound("Ожидающий запрос этого специалиста не найден.");
@@ -757,7 +1449,7 @@ app.MapGet("/api/analytics/export/powerpoint", (DateTime? from, DateTime? to, st
     var bytes = BuildPowerPoint(report);
     return Results.File(bytes, "application/vnd.openxmlformats-officedocument.presentationml.presentation", $"TaskRegistry_report_{DateTime.Now:yyyyMMdd_HHmm}.pptx");
 });
-app.MapGet("/api/mail", () => Results.Text(File.Exists(mailPath) ? File.ReadAllText(mailPath) : "Пока уведомлений нет."));
+app.MapGet("/api/mail", () => User(null).Role == "manager" ? Results.Text(File.Exists(mailPath) ? File.ReadAllText(mailPath) : "Пока уведомлений нет.") : Results.Forbid());
 var recurrenceTimer = new System.Threading.Timer(_ =>
 {
     try { ProcessRecurringSchedules(); }
@@ -1121,7 +1813,27 @@ byte[] BuildExcel(AnalyticsReport report)
     return memory.ToArray();
 }
 
-record UserInfo(string Login, string Name, string Email, string Role);
+record UpdateSpecialistRequest(string? Surname, string? FirstName, string? Patronymic, string? Email, string? Enterprise, string? Position, string? Password, bool? IsActive);
+record CreateSpecialistRequest(string Surname, string FirstName, string? Patronymic, string Email, string Enterprise, string Position, string Password);
+record SetupManagerRequest(string SetupToken, string Name, string Email, string Password);
+record LoginRequest(string Login, string Password);
+record UpdateProfileRequest(string Surname, string FirstName, string? Patronymic, string Email, string Enterprise, string Position);
+record ChangePasswordRequest(string CurrentPassword, string NewPassword, string ConfirmPassword);
+
+class UserAccount
+{
+    public string Login { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Email { get; set; } = "";
+    public string Role { get; set; } = "specialist";
+    public string PasswordHash { get; set; } = "";
+    public bool IsActive { get; set; } = true;
+    public string Surname { get; set; } = "";
+    public string FirstName { get; set; } = "";
+    public string Patronymic { get; set; } = "";
+    public string Enterprise { get; set; } = "";
+    public string Position { get; set; } = "";
+}
 record CreateTask(string Title, string? Description, DateTime Due, List<string> Assignees, string? Category = null, string? Priority = null);
 record EditTask(string Title, string? Description, DateTime Due, List<string>? Assignees, string? Category = null, string? Priority = null, Dictionary<string, DateTime>? DueBy = null);
 record CancelTaskRequest(string? Reason);
