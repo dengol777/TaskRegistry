@@ -8,3 +8,12 @@ App_Data/
 *.zip
 publish/
 .env
+
+# Резервные копии проекта
+*.bak
+/backups/
+
+/publish-clean/
+
+# Временные данные проверки авторизации
+/setup-smoke-test-*/

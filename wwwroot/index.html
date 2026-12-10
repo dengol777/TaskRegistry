@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="ru">
 <head>
   <meta charset="utf-8">
@@ -13,7 +13,7 @@
       <img class="brand-logo" src="https://cherles.com/templates/images/logo_whitetext.svg" alt="Череповецлес">
       <span><span class="brand-name">ЗАДАЧИ</span><span class="brand-caption">Менеджер задач службы охраны труда</span></span>
     </button>
-    <div class="topbar-actions">
+    <div class="topbar-actions" id="topbar-actions" hidden>
       <div class="notification-wrap">
         <button id="notification-toggle" class="notification-toggle" type="button" aria-label="Уведомления" aria-expanded="false" title="Уведомления">🔔<span id="notification-count" class="notification-count" hidden>0</span></button>
         <section id="notification-panel" class="notification-panel" hidden aria-label="Центр уведомлений">
@@ -21,11 +21,34 @@
           <div id="notification-list" class="notification-list"><div class="notification-empty">Загрузка…</div></div>
         </section>
       </div>
-      <label class="user-switch">Тестовый пользователь <select id="user" aria-label="Тестовый пользователь"></select></label>
+      <div class="current-user"><button id="current-user-name" class="profile-trigger" type="button" title="Мой профиль" aria-label="Открыть мой профиль"></button><button id="logout-button" class="button secondary" type="button">Выйти</button></div>
     </div>
   </header>
 
-  <main class="page">
+  <main id="login-screen" class="auth-screen">
+    <section class="auth-card">
+      <div class="eyebrow">ЗАДАЧИ · СЛУЖБА ОХРАНЫ ТРУДА</div>
+      <h1 id="auth-title">Вход в систему</h1>
+      <p id="auth-description">Введите логин и пароль для продолжения работы.</p>
+
+      <form id="login-form" class="auth-form">
+        <label>Логин<input id="login-name" name="login" type="text" autocomplete="username" required></label>
+        <label>Пароль<input id="login-password" name="password" type="password" autocomplete="current-password" required></label>
+        <button class="button primary" type="submit">Войти</button>
+      </form>
+
+      <form id="setup-form" class="auth-form" hidden>
+        <label>Код первичной настройки<input id="setup-token" name="setupToken" type="password" autocomplete="off" required></label>
+        <label>Фамилия и имя руководителя<input id="setup-name" name="name" type="text" autocomplete="name" required></label>
+        <label>Электронная почта<input id="setup-email" name="email" type="email" autocomplete="email" required></label>
+        <label>Пароль (не менее 12 символов)<input id="setup-password" name="password" type="password" autocomplete="new-password" minlength="12" required></label>
+        <button class="button primary" type="submit">Создать учётную запись руководителя</button>
+      </form>
+
+      <div id="auth-error" class="auth-error" role="alert" hidden></div>
+    </section>
+  </main>
+  <main class="page" id="app-shell" hidden>
     <section class="welcome">
       <div><div class="eyebrow">РАБОЧЕЕ ПРОСТРАНСТВО</div><h1 id="welcome-title">Задачи службы ОТ</h1><p id="welcome-subtitle">Контроль поручений, сроков и исполнения</p></div>
       <div class="today" id="today"></div>
@@ -36,6 +59,7 @@
       <button id="tab-analytics" class="manager-tab" type="button" role="tab" aria-selected="false" aria-controls="analytics-panel"><span class="tab-icon" aria-hidden="true">▥</span>Аналитика задач</button>
       <button id="tab-templates" class="manager-tab" type="button" role="tab" aria-selected="false" aria-controls="templates-panel"><span class="tab-icon" aria-hidden="true">▧</span>Шаблоны</button>
       <button id="tab-calendar" class="manager-tab" type="button" role="tab" aria-selected="false" aria-controls="calendar-panel"><span class="tab-icon" aria-hidden="true">▦</span>Календарь</button>
+      <button id="tab-users" class="manager-tab" type="button" role="tab" aria-selected="false" aria-controls="users-panel"><span class="tab-icon" aria-hidden="true">♙</span>Пользователи</button>
     </nav>
 
     <section id="calendar-panel" class="panel calendar-panel" hidden>
@@ -142,6 +166,87 @@
       <div id="templates-list" class="templates-list"><div class="empty-state">Загрузка шаблонов…</div></div>
     </section>
 
+    <section id="users-panel" class="panel users-panel" hidden>
+      <div class="section-heading">
+        <div><div class="eyebrow">УЧЁТНЫЕ ЗАПИСИ И ДОСТУП</div><h2>Пользователи системы</h2><p class="analytics-caption">Создание и управление учётными записями специалистов службы охраны труда.</p></div>
+      </div>
+      <form id="user-create-form" class="user-editor">
+        <h3>Добавить специалиста</h3>
+        <div class="user-form-grid">
+          <label class="field">Фамилия<input id="new-user-surname" required maxlength="100" placeholder="Фамилия"></label>
+          <label class="field">Имя<input id="new-user-firstname" required maxlength="100" placeholder="Имя"></label>
+          <label class="field">Отчество<input id="new-user-patronymic" maxlength="100" placeholder="Отчество (необязательно)"></label>
+          <label class="field">Электронная почта<input id="new-user-email" type="email" required maxlength="254" placeholder="name@company.ru"></label>
+          <label class="field">Предприятие<input id="new-user-enterprise" required maxlength="200" placeholder="Наименование предприятия"></label>
+          <label class="field">Должность<input id="new-user-position" required maxlength="200" placeholder="Должность специалиста"></label>
+          <label class="field">Пароль<input id="new-user-password" type="password" required minlength="12" autocomplete="new-password" placeholder="Не менее 12 символов"></label>
+        </div>
+        <div class="form-actions"><button class="button primary" type="submit">Создать учётную запись</button></div>
+        <div id="user-form-message" class="user-form-message" hidden></div>
+      </form>
+      <section class="users-list-section">
+        <div class="section-heading"><h3>Зарегистрированные специалисты</h3><span id="users-count" class="muted"></span></div>
+        <div id="users-list" class="users-list"><div class="empty-state">Загрузка пользователей…</div></div>
+      </section>
+      <form id="user-edit-form" class="user-editor" hidden>
+        <h3>Редактирование учётной записи</h3>
+        <input id="edit-user-login" type="hidden">
+        <div class="user-form-grid">
+          <label class="field">Фамилия<input id="edit-user-surname" required maxlength="100"></label>
+          <label class="field">Имя<input id="edit-user-firstname" required maxlength="100"></label>
+          <label class="field">Отчество<input id="edit-user-patronymic" maxlength="100"></label>
+          <label class="field">Электронная почта<input id="edit-user-email" type="email" required maxlength="254"></label>
+          <label class="field">Предприятие<input id="edit-user-enterprise" required maxlength="200"></label>
+          <label class="field">Должность<input id="edit-user-position" required maxlength="200"></label>
+          <label class="field">Новый пароль<input id="edit-user-password" type="password" minlength="12" autocomplete="new-password"><span class="field-help">Оставьте пустым, чтобы не менять пароль.</span></label>
+          <label class="field"><span>Статус учётной записи</span><span><input id="edit-user-active" type="checkbox" checked> Активна</span></label>
+        </div>
+        <div class="form-actions">
+          <button class="button primary" type="submit">Сохранить изменения</button>
+          <button id="user-edit-cancel" class="button secondary" type="button">Отмена</button>
+        </div>
+        <div id="user-edit-message" class="user-form-message" hidden></div>
+      </form>    </section>
+    <section id="profile-panel" class="panel profile-panel" hidden>
+      <div class="section-heading">
+        <div>
+          <div class="eyebrow">ЛИЧНЫЕ ДАННЫЕ И НАСТРОЙКИ</div>
+          <h2>Мой профиль</h2>
+          <p class="analytics-caption">Здесь можно изменить контактные и персональные данные своей учётной записи.</p>
+        </div>
+        <button id="profile-back" class="button secondary" type="button">← К задачам</button>
+      </div>
+
+      <form id="profile-form" class="user-editor">
+        <h3>Личные данные</h3>
+        <div class="user-form-grid">
+          <label class="field">Логин<input id="profile-login" readonly></label>
+          <label class="field">Фамилия<input id="profile-surname" required maxlength="100"></label>
+          <label class="field">Имя<input id="profile-firstname" required maxlength="100"></label>
+          <label class="field">Отчество<input id="profile-patronymic" maxlength="100"></label>
+          <label class="field">Электронная почта<input id="profile-email" type="email" required maxlength="254"></label>
+          <label class="field">Предприятие<input id="profile-enterprise" required maxlength="200"></label>
+          <label class="field">Должность<input id="profile-position" required maxlength="200"></label>
+        </div>
+        <div class="form-actions">
+          <button class="button primary" type="submit">Сохранить данные</button>
+        </div>
+        <div id="profile-form-message" class="user-form-message" hidden></div>
+      </form>
+
+      <form id="profile-password-form" class="user-editor">
+        <h3>Изменение пароля</h3>
+        <div class="user-form-grid">
+          <label class="field">Текущий пароль<input id="profile-current-password" type="password" required autocomplete="current-password"></label>
+          <label class="field">Новый пароль<input id="profile-new-password" type="password" required minlength="12" autocomplete="new-password"><span class="field-help">Не менее 12 символов.</span></label>
+          <label class="field">Повторите новый пароль<input id="profile-confirm-password" type="password" required minlength="12" autocomplete="new-password"></label>
+        </div>
+        <div class="form-actions">
+          <button class="button primary" type="submit">Изменить пароль</button>
+        </div>
+        <div id="profile-password-message" class="user-form-message" hidden></div>
+      </form>
+    </section>
     <section id="registry-panel" class="panel registry-panel">
     <section id="form" class="create-panel" hidden>
       <div class="section-heading"><div><div class="eyebrow">НОВОЕ ПОРУЧЕНИЕ</div><h2 id="create-heading">Поставить задачу</h2></div><span class="section-icon" aria-hidden="true">＋</span></div>
